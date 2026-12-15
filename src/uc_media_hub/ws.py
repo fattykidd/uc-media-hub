@@ -17,11 +17,12 @@ from aiohttp import WSMsgType, web
 
 from uc_media_hub import __version__
 from uc_media_hub.events import TOPICS, EventBus
+from uc_media_hub.runner import ActivityRunner
 
 _LOG = logging.getLogger(__name__)
 
 API_VERSION = 1
-MESSAGES = ("subscribe", "unsubscribe")
+MESSAGES = ("subscribe", "unsubscribe", "run_activity")
 """The requests this version of the hub answers."""
 
 HEARTBEAT_SECONDS = 20
@@ -48,10 +49,11 @@ class Connection:
     so messages leave in the order they were made and never interleave.
     """
 
-    def __init__(self, socket: web.WebSocketResponse, bus: EventBus, peer: str) -> None:
+    def __init__(self, socket: web.WebSocketResponse, bus: EventBus, runner: ActivityRunner, peer: str) -> None:
         """Set up the connection's outgoing queue; seq starts at 1."""
         self._socket = socket
         self._bus = bus
+        self._runner = runner
         self._peer = peer
         self._seq = 0
         self._outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -91,6 +93,10 @@ class Connection:
                 raise RequestError("bad_request", '"data" must be an object')
             if msg not in MESSAGES:
                 raise RequestError("unknown_msg", f"No request named {msg!r}")
+            if msg == "run_activity":
+                result = self._run_activity(data)
+                self._queue({"kind": "resp", "id": request_id, "ok": True, "data": result})
+                return
             topics = _topics(data)
         except RequestError as err:
             error = {"code": err.code, "message": str(err)}
@@ -108,6 +114,16 @@ class Connection:
                 self.topics.discard(topic)
                 self._bus.unsubscribe(self, topic)
             self._queue({"kind": "resp", "id": request_id, "ok": True, "data": {"topics": sorted(self.topics)}})
+
+    def _run_activity(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Start or turn off an activity: {"id": "coreelec", "action": "start" or "off"}."""
+        activity_id, action = data.get("id"), data.get("action", "start")
+        if not isinstance(activity_id, str) or action not in ("start", "off"):
+            raise RequestError("bad_request", '"id" must name an activity, and "action" be start or off')
+        try:
+            return {"run": self._runner.run(activity_id, action, "UI")}
+        except KeyError as err:
+            raise RequestError("not_found", f"No activity named {activity_id!r}") from err
 
     def _queue(self, message: dict[str, Any]) -> None:
         """Queue a message; a connection too far behind is closed instead."""
@@ -154,12 +170,12 @@ def _topics(data: dict[str, Any]) -> list[str]:
     return topics
 
 
-async def websocket(request: web.Request, bus: EventBus) -> web.WebSocketResponse:
+async def websocket(request: web.Request, bus: EventBus, runner: ActivityRunner) -> web.WebSocketResponse:
     """Serve one live connection."""
     socket = web.WebSocketResponse(heartbeat=HEARTBEAT_SECONDS)
     await socket.prepare(request)
     peer = request.remote or "unknown"
     _LOG.info("Live connection from %s", peer)
-    await Connection(socket, bus, peer).run()
+    await Connection(socket, bus, runner, peer).run()
     _LOG.info("Live connection from %s closed", peer)
     return socket

@@ -44,8 +44,8 @@ async def test_hello_then_subscribe_with_snapshots(hub: Any, fake_jellyfin: Fake
     async with hub.ws_connect("/api/v1/ws") as socket:
         hello = await receive(socket)
         assert hello["kind"] == "event" and hello["topic"] == "hello" and hello["seq"] == 1
-        assert hello["data"]["topics"] == ["hub", "library", "now_playing", "activity"]
-        assert hello["data"]["msgs"] == ["subscribe", "unsubscribe"]
+        assert hello["data"]["topics"] == ["hub", "library", "now_playing", "activity", "automation"]
+        assert hello["data"]["msgs"] == ["subscribe", "unsubscribe", "run_activity"]
 
         await socket.send_json({"kind": "req", "id": 1, "msg": "subscribe", "data": {"topics": ["hub", "library"]}})
         answer, first, second = [await receive(socket) for _ in range(3)]

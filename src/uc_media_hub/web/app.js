@@ -176,6 +176,57 @@ function playingCard(source) {
   return button;
 }
 
+// ---------------------------------------------------------------------------
+// Activities: what the hub would do. Every run is a dry run for now.
+// ---------------------------------------------------------------------------
+
+const automation = { activities: [], problems: [], runs: [] };
+const RESULT_CLASS = { "would do": "do", done: "do", skipped: "skip", problem: "bad" };
+
+function activityCard(activity) {
+  const action = (name, label) => {
+    const button = el("button", { textContent: label, title: `${label} ${activity.name} (dry run)` });
+    button.addEventListener("click", () => sendLive("run_activity", { id: activity.id, action: name }));
+    return button;
+  };
+  return el("div", { className: "activity-card" },
+    el("div", { className: "name", textContent: activity.name }),
+    el("div", { className: "sub", textContent: `Remote: ${activity.remote_activity} · ${activity.mode.replace("_", " ")}` }),
+    el("div", { className: "actions" }, action("start", "Start"), action("off", "Off")),
+  );
+}
+
+function runCard(run, open) {
+  const time = new Date(run.started_at).toLocaleTimeString();
+  const verb = run.action === "start" ? "Start" : "Off";
+  const steps = run.steps.map((step) =>
+    el("li", { className: RESULT_CLASS[step.result] || "" },
+      el("span", { className: "result", textContent: step.result }),
+      el("span", { textContent: step.step }),
+      step.note ? el("span", { className: "note", textContent: step.note }) : "",
+    ),
+  );
+  return el("details", { className: run.state === "problems" ? "run failed" : "run", open },
+    el("summary", {},
+      el("span", { textContent: `${verb} ${run.name}` }),
+      el("span", { className: "muted", textContent: ` · ${time} · ${run.trigger} · ${run.mode.replace("_", " ")}` }),
+      run.state === "problems" ? el("span", { className: "flag", textContent: " · problems" }) : "",
+    ),
+    el("ol", {}, ...steps),
+  );
+}
+
+function showAutomation() {
+  const { activities, problems, runs } = automation;
+  $("activity-list").replaceChildren(...activities.map(activityCard));
+  $("activity-problems").replaceChildren(...problems.map((problem) => el("li", { textContent: problem })));
+  $("activity-problems").hidden = problems.length === 0;
+  $("activity-empty").hidden = activities.length > 0 || problems.length > 0;
+  $("runs").replaceChildren(...runs.map((run, index) => runCard(run, index === 0)));
+  $("runs-title").hidden = runs.length === 0;
+  $("activities-section").hidden = false;
+}
+
 function onLiveEvent(topic, data) {
   if (topic === "hub") {
     const jellyfin = data.jellyfin;
@@ -188,6 +239,13 @@ function onLiveEvent(topic, data) {
     const names = data.current.map((activity) => activity.name).join(", ");
     const stale = data.remote.configured && !data.remote.connected ? " (Remote asleep)" : "";
     $("activity").textContent = data.remote.configured ? `Activity: ${names || "none"}${stale}` : "";
+  } else if (topic === "automation") {
+    if (data.run) {
+      automation.runs = [data.run, ...automation.runs].slice(0, 20);
+    } else {
+      Object.assign(automation, { activities: data.activities, problems: data.problems, runs: data.runs });
+    }
+    showAutomation();
   } else if (topic === "library" && !data.snapshot) {
     // Something was watched, resumed or added: refresh the rows that show it.
     loadContinue().catch(showError);
@@ -205,7 +263,7 @@ function connectLive() {
   live.socket = socket;
   socket.addEventListener("open", () => {
     live.retry = 0;
-    sendLive("subscribe", { topics: ["hub", "library", "now_playing", "activity"] });
+    sendLive("subscribe", { topics: ["hub", "library", "now_playing", "activity", "automation"] });
   });
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);

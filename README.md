@@ -4,7 +4,7 @@ The media side of a custom [Unfolded Circle](https://www.unfoldedcircle.com/) Re
 
 uc-media-hub runs in Docker on your server. It reads your Jellyfin libraries, Continue Watching and artwork, and serves them to the Remote in one small, stable shape, with every picture already sized for the Remote's screen. The Remote never has to talk to Jellyfin or shrink a poster itself.
 
-> **Early days.** So far: Jellyfin libraries and artwork, and a live connection that tells the Remote what's playing on every player, which activity is running, and the moment something is watched or added. A test page shows it all. The Remote UI that uses it, and automations, come later.
+> **Early days.** So far: Jellyfin libraries and artwork, and a live connection that tells the Remote what's playing on every player, which activity is running, and the moment something is watched or added. A test page shows it all, and activities can be described in a file and tried out as dry runs, which show what the hub would do without touching any device. The Remote UI that uses it, and activities that really run, come later.
 
 ## What it does
 
@@ -18,6 +18,7 @@ uc-media-hub runs in Docker on your server. It reads your Jellyfin libraries, Co
   - **The running activity**, from the Remote.
   - **Library changes:** something watched, resumed, added or removed in Jellyfin.
   - **The hub's connections:** whether Jellyfin, Home Assistant and the Remote are reachable.
+- Plans your theater's activities from a file you write: which devices to turn on, which input to pick, which lights to set, and how to shut it all down. For now each plan is a **dry run**: the hub works out every step from your devices' current states and shows it, without doing any of it. See [Activities](#activities).
 
 ## Requirements
 
@@ -60,6 +61,26 @@ uc-media-hub runs in Docker on your server. It reads your Jellyfin libraries, Co
 
 Artwork is cached in the `data` folder next to `docker-compose.yml`. It's safe to delete; it fills again as pictures are asked for. The same folder holds `jellyfin-session.json`, the hub's sign-in for live updates.
 
+## Activities
+
+An activity, such as *Watch CoreElec* or *Play Playstation*, is a **base** (the devices every activity in a room shares: here the projector and the Hyperion), a **source** (the player) and the **input** the Hyperion switches to. The hub works out what to do from what's already on:
+
+- **From cold** (the projector is off): the start lights, then the base devices, wake the source, put other sources to sleep, select the input, then the movie lights.
+- **Switching** (the projector is already on): only wake the new source, put the old one to sleep and select the input. The lights stay as they are.
+- **Turning off:** the leaving lights, then every base device and every source in the base, then, after a wait, the room lights off.
+
+A step that's already done is skipped: a device already on, an input already selected.
+
+To set them up:
+
+1. Copy `activities.example.yaml` to `data/activities.yaml`. The example describes a theater with a projector, a Hyperion, JellyELEC, a PS5 and an Apple TV; change the entity ids, inputs and lights to yours.
+2. Open the hub's page. **Activities** lists them, with any mistakes in the file in red, each naming where it is (for example `activities.apple_tv.mode must be dry_run, live, off`). The hub reads the file again within 5 seconds of a change, and keeps using the last good version while there's a mistake.
+3. Click **Start** or **Off** to see what the hub would do. Each step says **would do**, **skipped** (and why) or **problem**, such as an entity Home Assistant doesn't know or an input the Hyperion doesn't have.
+
+Activities also follow the Remote: give each one the `remote_activity` name it has on the Remote, and when you start that activity on the Remote, the hub plans the same run. Turning one activity off and another on within 4 seconds counts as a switch, not a shutdown.
+
+Each activity has a `mode`: `dry_run` (the default), `live` or `off`. In this version every run is a dry run, `live` included: the hub notes that live runs come in the next version. `off` leaves the activity out of the Remote's triggers. The hub reads device states from Home Assistant, so it needs `HA_URL` and `HA_TOKEN`; to follow the Remote it also needs `REMOTE_HOST` and `REMOTE_PIN`.
+
 ## Live updates
 
 Jellyfin only sends its live "watched" and "added" updates to a signed-in user, never to an API key. So the hub signs in as `JELLYFIN_USER` through Quick Connect, by itself: it starts the request and, since API keys act as an administrator, approves it for that user in the same step. Nobody has to type a code, and no password is stored.
@@ -82,6 +103,8 @@ Everything is JSON under `/api/v1`, except pictures. Errors come back as `{"erro
 | `GET /api/v1/items/<id>/children?start=0&limit=100` | A show's seasons, a season's episodes or a collection's movies |
 | `GET /art/<id>/<size>.jpg?tag=<tag>` | A picture. Sizes: `poster` (240×360), `poster-large` (480×720), `backdrop` (960×540), `still` (480×270). Items carry ready-made links to these |
 | `GET /api/v1/ws` | The live connection (WebSocket), below |
+| `GET /api/v1/activities` | The activities in `data/activities.yaml`, any mistakes in it, and the latest runs |
+| `POST /api/v1/activities/<id>/start` or `/off` | Plan a run of an activity, and return it |
 
 An item looks like this:
 
@@ -114,7 +137,7 @@ Every message on `/api/v1/ws` is one JSON object with a `kind`: the client sends
 ```json
 → {"kind": "req", "id": 1, "msg": "subscribe", "data": {"topics": ["hub", "library"]}}
 ← {"kind": "resp", "id": 1, "ok": true, "data": {"topics": ["hub", "library"]}}
-← {"kind": "event", "topic": "hub", "seq": 2, "data": {"snapshot": true, "version": "0.2.0", "jellyfin": {"reachable": true, "signed_in": true, "live": true, "error": null}}}
+← {"kind": "event", "topic": "hub", "seq": 2, "data": {"snapshot": true, "version": "0.4.0", "jellyfin": {"reachable": true, "signed_in": true, "live": true, "error": null}}}
 ← {"kind": "event", "topic": "library", "seq": 3, "data": {"snapshot": true}}
 ← {"kind": "event", "topic": "library", "seq": 4, "data": {"changes": [{"reason": "played", "items": ["…"]}]}}
 ```
@@ -125,6 +148,7 @@ Every message on `/api/v1/ws` is one JSON object with a `kind`: the client sends
 | `library` | Something is watched, resumed, added, changed or removed | `changes`: a list of `{reason, items}`; `reason` is `played`, `progress`, `updated`, `added` or `removed`, `items` the item ids |
 | `now_playing` | A player starts, pauses, stops, changes title or seeks | `sources`: one per player playing or paused, below |
 | `activity` | An activity starts or stops, or the Remote sleeps or wakes | `current`: the running activities; `activities`: all of them, each `{id, name, state}`; `remote`: `configured`, `connected`, `error` |
+| `automation` | The activity file changes, or a run is planned | The snapshot, and each file change (`"file": true`), hold `activities` (each `{id, name, mode, remote_activity, source}`), `problems` and `runs`. A run sends `run`, below |
 
 A now-playing source:
 
@@ -135,11 +159,21 @@ A now-playing source:
  "position": 1834, "duration": 6960, "updated_at": "2026-12-14T23:05:00Z"}
 ```
 
+A run:
+
+```json
+{"activity": "playstation", "name": "Playstation", "action": "start", "mode": "dry_run",
+ "trigger": "Remote: Play Playstation", "started_at": "2026-12-15T23:05:00Z", "state": "done",
+ "steps": [{"step": "wake ps5", "result": "would do", "note": "rest_command.ps5_wakeup; waits up to 20 s for it, up to 3 tries"}]}
+```
+
+`trigger` is `UI`, `API` or `Remote: <activity>`. `state` is `done`, or `problems` when any step's `result` is `problem`; the others are `would do` and `skipped`.
+
 `origin` is `jellyfin` or `home_assistant`; only Jellyfin's sources have an `item_id` and `poster`. `position` is in seconds at `updated_at`: plain progress doesn't send a message, so a client moves its progress bar on its own clock and only hears about pauses, seeks and changes. A player that both Jellyfin and Home Assistant report (JellyELEC as a Jellyfin session and a Kodi player) shows once, from Jellyfin. When the Remote sleeps, the last known activities stay in `activity` with `remote.connected` false.
 
 Each subscription starts with a snapshot (`"snapshot": true`) holding the current state, so a client that reconnects after sleeping is up to date at once; nothing missed is replayed. Library changes are gathered for a second and sent together. The client refetches only the items it shows.
 
-Requests: `subscribe` and `unsubscribe`, each with `{"topics": [...]}`. A refused request answers `"ok": false` with an `error` of `{code, message}`; codes are `bad_request`, `unknown_msg` and `unknown_topic`. The hub pings every 20 seconds and closes a connection that stops answering.
+Requests: `subscribe` and `unsubscribe`, each with `{"topics": [...]}`, and `run_activity` with `{"id": "playstation", "action": "start"}` (`action` is `start` or `off`), which answers with the run. A refused request answers `"ok": false` with an `error` of `{code, message}`; codes are `bad_request`, `unknown_msg`, `unknown_topic` and `not_found`. The hub pings every 20 seconds and closes a connection that stops answering.
 
 ## Development
 

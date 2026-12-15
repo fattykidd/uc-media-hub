@@ -1,0 +1,74 @@
+# Theater activities for uc-media-hub.
+#
+# Copy this file to data/activities.yaml and change it to match your setup.
+# The hub reads it when it starts and whenever it changes; a mistake is shown
+# on the hub's page, and the last good version keeps running meanwhile.
+#
+# Every activity starts in dry_run mode: the hub works out each step and
+# reports it, without touching a device. Set mode: live once it looks right.
+
+devices:
+  # A device is on when its Home Assistant entity is on, and is turned on and
+  # off with that entity's own services, unless it says otherwise.
+  projector:
+    entity: media_player.sony_projector
+  hyperion:
+    entity: media_player.hyperion_apr_16
+  jellyelec:
+    entity: media_player.jellyelec          # its Kodi player in Home Assistant: check the entity id
+    wake: {wake_on_lan: "90:0E:B3:FD:8D:96"}
+  ps5:                                      # through the PS5 Control add-on
+    on: rest_command.ps5_wakeup
+    off: rest_command.ps5_standby
+    ready: {entity: sensor.ps5_power, state: "on"}
+  apple_tv:
+    entity: media_player.apple_tv_4k
+
+  # Optional, on any device:
+  #   tries: 3           how many times to try waking it
+  #   ready_within: 20   seconds to wait for it after each try
+  #   after: projector   start only once another device is ready
+
+scenes:
+  lights_up:
+    - {light: light.theater, brightness: 100, kelvin: 6278}
+    - {light: light.office}
+  lights_down:
+    - {light: light.theater, brightness: 30, kelvin: 2755, transition: 5}
+  lights_leaving:
+    - {light: light.theater}
+    - {light: light.office}
+
+bases:
+  theater:
+    devices: [projector, hyperion]
+    from_cold:                  # when the projector is off at the start
+      when_off: projector
+      before: lights_up
+      after: lights_down        # once the projector is on
+    off:
+      before: lights_leaving
+      after: {wait: 50, turn_off: [light.theater]}
+
+activities:
+  coreelec:
+    name: CoreElec
+    remote_activity: Watch CoreElec     # the Remote activity that starts it
+    base: theater
+    source: jellyelec
+    input: {hyperion: CoreElec}
+    mode: dry_run
+  playstation:
+    name: Playstation
+    remote_activity: Play Playstation
+    base: theater
+    source: ps5
+    input: {hyperion: Playstation 5}
+    mode: dry_run
+  apple_tv:
+    name: Apple TV
+    remote_activity: Watch Apple TV
+    base: theater
+    source: apple_tv
+    input: {hyperion: Apple TV 4K}
+    mode: dry_run

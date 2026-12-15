@@ -16,6 +16,17 @@
   <nav id="libraries" class="libraries" aria-label="Libraries"></nav>
 
   <main>
+    <section id="activities-section" class="activities" hidden>
+      <h2>Activities</h2>
+      <ul id="activity-problems" class="problems" hidden></ul>
+      <div id="activity-list" class="activity-list"></div>
+      <p id="activity-empty" class="muted" hidden>
+        No activities yet. Copy <code>activities.example.yaml</code> to <code>data/activities.yaml</code>
+        and edit it; the hub picks up changes within a few seconds.
+      </p>
+      <h3 id="runs-title" hidden>Latest runs</h3>
+      <div id="runs" class="runs"></div>
+    </section>
     <section id="playing-section" hidden>
       <h2>Now playing</h2>
       <div id="playing" class="row"></div>

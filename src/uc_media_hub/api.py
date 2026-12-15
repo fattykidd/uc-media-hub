@@ -19,6 +19,7 @@ import aiohttp
 from aiohttp import web
 
 from uc_media_hub import __version__
+from uc_media_hub.activities import ActivityFile
 from uc_media_hub.art import ArtCache
 from uc_media_hub.config import Settings
 from uc_media_hub.events import EventBus
@@ -27,6 +28,7 @@ from uc_media_hub.jellyfin import SORTS, JellyfinClient, JellyfinError
 from uc_media_hub.live import JellyfinLive, SessionStore
 from uc_media_hub.nowplaying import NowPlaying
 from uc_media_hub.remote import Remote
+from uc_media_hub.runner import ActivityRunner
 from uc_media_hub.status import HubStatus
 from uc_media_hub.ws import websocket
 
@@ -47,6 +49,7 @@ SETTINGS = web.AppKey("settings", Settings)
 BUS = web.AppKey("bus", EventBus)
 STATUS = web.AppKey("status", HubStatus)
 HOME_ASSISTANT = web.AppKey("home_assistant", HomeAssistant)
+RUNNER = web.AppKey("runner", ActivityRunner)
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -57,6 +60,7 @@ def create_app(settings: Settings) -> web.Application:
     app[SETTINGS] = settings
     app[BUS] = EventBus()
     app[STATUS] = HubStatus(app[BUS], settings.ha_enabled, settings.remote_enabled)
+    app[RUNNER] = ActivityRunner(ActivityFile(settings.data_dir), app[BUS], lambda: _ha_states(app))
     app.cleanup_ctx.append(_jellyfin_session)
     app.add_routes(
         [
@@ -69,6 +73,8 @@ def create_app(settings: Settings) -> web.Application:
             web.get("/api/v1/continue", continue_watching),
             web.get("/api/v1/items/{item_id}", item),
             web.get("/api/v1/items/{item_id}/children", children),
+            web.get("/api/v1/activities", activities),
+            web.post("/api/v1/activities/{activity_id}/{action:start|off}", run_activity),
             web.get("/art/{item_id}/{preset}.jpg", art),
             web.get("/", index),
             web.static("/static", WEB_DIR),
@@ -99,6 +105,7 @@ async def _jellyfin_session(app: web.Application) -> AsyncIterator[None]:
             )
             following.append(asyncio.create_task(app[HOME_ASSISTANT].run()))
         following += _follow_remote(app, session)
+        following.append(asyncio.create_task(app[RUNNER].watch_file()))
         yield
         for task in following:
             task.cancel()
@@ -117,7 +124,14 @@ def _follow_remote(app: web.Application, session: aiohttp.ClientSession) -> list
         hub_status.set_remote(**remote.status)
         bus.publish("activity", remote.state())
 
-    remote = Remote(settings.remote_host, settings.remote_pin, settings.data_dir, session, on_change)
+    remote = Remote(
+        settings.remote_host,
+        settings.remote_pin,
+        settings.data_dir,
+        session,
+        on_change=on_change,
+        on_activity=app[RUNNER].remote_activity_changed,
+    )
     bus.set_snapshot("activity", remote.state)
     return [asyncio.create_task(remote.run())]
 
@@ -148,7 +162,7 @@ async def health(_: web.Request) -> web.Response:
 
 async def live_connection(request: web.Request) -> web.WebSocketResponse:
     """Serve the live connection the Remote follows changes on."""
-    return await websocket(request, request.app[BUS])
+    return await websocket(request, request.app[BUS], request.app[RUNNER])
 
 
 async def status(request: web.Request) -> web.Response:
@@ -233,6 +247,34 @@ async def children(request: web.Request) -> web.Response:
     start, limit = _paging(request, default_limit=100)
     items, total = await request.app[CLIENT].children(item_id, start, limit)
     return web.json_response({"items": [i.to_dict() for i in items], "start": start, "total": total})
+
+
+# =============================================================================
+# Activities
+# =============================================================================
+
+
+async def activities(request: web.Request) -> web.Response:
+    """List the activities, any mistakes in the activity file, and the latest runs."""
+    return web.json_response(request.app[RUNNER].state())
+
+
+async def run_activity(request: web.Request) -> web.Response:
+    """Start or turn off an activity (a dry run, in this version)."""
+    activity_id, action = request.match_info["activity_id"], request.match_info["action"]
+    try:
+        report = request.app[RUNNER].run(activity_id, action, "API")
+    except KeyError as err:
+        raise web.HTTPNotFound(reason=f"No activity named {activity_id!r}") from err
+    return web.json_response(report)
+
+
+def _ha_states(app: web.Application) -> dict[str, dict[str, Any]] | None:
+    """Return Home Assistant's entity states, or None when it isn't set up or connected."""
+    home_assistant = app.get(HOME_ASSISTANT)
+    if home_assistant is None or not home_assistant.status["connected"]:
+        return None
+    return home_assistant.states
 
 
 # =============================================================================

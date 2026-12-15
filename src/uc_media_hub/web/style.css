@@ -207,3 +207,56 @@ dialog::backdrop { background: rgb(0 0 0 / 0.7); }
   cursor: pointer;
   font: inherit;
 }
+
+/* Activities */
+.activities h3 { font-size: 0.95rem; margin: 1.2rem 0 0.5rem; color: var(--muted); font-weight: 600; }
+.activity-list { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.activity-card {
+  background: var(--panel);
+  border: 1px solid #2a2440;
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+  min-width: 14rem;
+}
+.activity-card .name { font-weight: 600; }
+.activity-card .sub { font-size: 0.8rem; color: var(--muted); margin-top: 0.15rem; }
+.activity-card .actions { display: flex; gap: 0.5rem; margin-top: 0.65rem; }
+.activity-card button {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid #3a3256;
+  border-radius: 6px;
+  padding: 0.3rem 0.9rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.activity-card button:hover { border-color: var(--accent); color: var(--accent); }
+.problems {
+  margin: 0 0 0.75rem;
+  padding: 0.6rem 0.9rem 0.6rem 2rem;
+  border: 1px solid var(--bad);
+  border-radius: 8px;
+  color: var(--bad);
+  font-size: 0.85rem;
+}
+.runs { display: flex; flex-direction: column; gap: 0.4rem; }
+.run { background: var(--panel); border-radius: 8px; border-left: 3px solid var(--ok); }
+.run.failed { border-left-color: var(--bad); }
+.run summary { padding: 0.5rem 0.8rem; cursor: pointer; font-size: 0.9rem; }
+.run .flag { color: var(--bad); }
+.run ol { margin: 0; padding: 0 0.8rem 0.7rem 2.2rem; font-size: 0.85rem; }
+.run li { padding: 0.15rem 0; }
+.run li .result {
+  display: inline-block;
+  min-width: 4.8rem;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+.run li.do .result { color: var(--ok); }
+.run li.bad .result, .run li.bad { color: var(--bad); }
+.run li.skip { color: var(--muted); }
+.run li .note { color: var(--muted); margin-left: 0.5rem; }
+.run li.bad .note { color: var(--bad); }

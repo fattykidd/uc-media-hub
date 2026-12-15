@@ -46,14 +46,24 @@ class Remote:
         pin: str,
         data_dir: Path,
         session: aiohttp.ClientSession,
+        *,
         on_change: Callable[[], None],
+        on_activity: Callable[[str, str], None] | None = None,
     ) -> None:
-        """Set up; nothing connects until run()."""
+        """
+        Set up; nothing connects until run().
+
+        on_change hears about anything the activity topic shows; on_activity hears
+        each activity that turns on or off while the hub watches, by name and new
+        state, so it can be acted on. Activities found already on when the hub
+        (re)connects are not reported there: they started while it wasn't watching.
+        """
         self._base = f"http://{host}"
         self._pin = pin
         self._key_file = data_dir / KEY_FILE
         self._session = session
         self._on_change = on_change
+        self._on_activity = on_activity
         self._api_key = self._load_key()
         self.activities: dict[str, dict[str, Any]] = {}
         self.status: dict[str, Any] = {"configured": True, "connected": False, "error": None}
@@ -124,6 +134,8 @@ class Remote:
                 await self._load_activities()  # new or renamed: read it whole
             elif state and state != known["state"]:
                 known["state"] = state
+                if self._on_activity:
+                    self._on_activity(known["name"], state)
             else:
                 return
         self._on_change()

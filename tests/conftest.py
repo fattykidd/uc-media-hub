@@ -256,6 +256,19 @@ class FakeHomeAssistant:
         await self.sockets[-1].send_json({"id": 2, "type": "event", "event": event})
 
 
+def hub_settings(jellyfin: Any, data_dir: Path, home_assistant: Any = None, **extra: Any) -> Settings:
+    """Settings pointing the hub at the fake servers."""
+    if home_assistant is not None:
+        extra |= {"ha_url": str(home_assistant.make_url("")).rstrip("/"), "ha_token": HA_TOKEN}
+    return Settings(
+        jellyfin_url=str(jellyfin.make_url("")).rstrip("/"),
+        jellyfin_api_key=API_KEY,
+        jellyfin_user="fattykidd",
+        data_dir=data_dir,
+        **extra,
+    )
+
+
 @pytest.fixture
 def fake_ha() -> FakeHomeAssistant:
     return FakeHomeAssistant()
@@ -268,15 +281,7 @@ async def hub_with_ha(
     """A hub pointed at the fake Jellyfin and the fake Home Assistant."""
     jellyfin = await aiohttp_server(fake_jellyfin.app())
     home_assistant = await aiohttp_server(fake_ha.app())
-    settings = Settings(
-        jellyfin_url=str(jellyfin.make_url("")).rstrip("/"),
-        jellyfin_api_key=API_KEY,
-        jellyfin_user="fattykidd",
-        data_dir=tmp_path,
-        ha_url=str(home_assistant.make_url("")).rstrip("/"),
-        ha_token=HA_TOKEN,
-    )
-    return await aiohttp_client(create_app(settings))
+    return await aiohttp_client(create_app(hub_settings(jellyfin, tmp_path, home_assistant)))
 
 
 @pytest.fixture
@@ -288,10 +293,4 @@ def fake_jellyfin() -> FakeJellyfin:
 async def hub(aiohttp_server: Any, aiohttp_client: Any, fake_jellyfin: FakeJellyfin, tmp_path: Path) -> Any:
     """A hub pointed at the fake Jellyfin, with its art cache in a temporary folder."""
     server = await aiohttp_server(fake_jellyfin.app())
-    settings = Settings(
-        jellyfin_url=str(server.make_url("")).rstrip("/"),
-        jellyfin_api_key=API_KEY,
-        jellyfin_user="fattykidd",
-        data_dir=tmp_path,
-    )
-    return await aiohttp_client(create_app(settings))
+    return await aiohttp_client(create_app(hub_settings(server, tmp_path)))
