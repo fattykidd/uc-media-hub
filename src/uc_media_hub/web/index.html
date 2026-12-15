@@ -10,6 +10,7 @@
   <header>
     <h1>uc-media-hub</h1>
     <span id="status" class="status">Checking Jellyfin…</span>
+    <span id="live" class="live" title="Live connection to the hub">Live: connecting…</span>
   </header>
   <nav id="libraries" class="libraries" aria-label="Libraries"></nav>
 
@@ -40,6 +41,11 @@
       <button id="more" class="more" hidden>Load more</button>
     </section>
   </main>
+
+  <details id="live-panel" class="live-panel">
+    <summary>Live messages <span id="live-count" class="muted"></span></summary>
+    <pre id="live-log"></pre>
+  </details>
 
   <dialog id="detail">
     <div id="detail-body"></div>

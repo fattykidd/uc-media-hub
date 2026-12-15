@@ -7,6 +7,8 @@ breaking a Remote still on the old one. Pictures live under /art.
 :license: MIT, see LICENSE for more details.
 """
 
+import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -19,7 +21,10 @@ from aiohttp import web
 from uc_media_hub import __version__
 from uc_media_hub.art import ArtCache
 from uc_media_hub.config import Settings
+from uc_media_hub.events import EventBus
 from uc_media_hub.jellyfin import SORTS, JellyfinClient, JellyfinError
+from uc_media_hub.live import JellyfinLive, SessionStore
+from uc_media_hub.ws import websocket
 
 _LOG = logging.getLogger(__name__)
 
@@ -35,6 +40,8 @@ _ID = re.compile(r"^[0-9a-fA-F-]{32,36}$")
 CLIENT = web.AppKey("client", JellyfinClient)
 ART = web.AppKey("art", ArtCache)
 SETTINGS = web.AppKey("settings", Settings)
+BUS = web.AppKey("bus", EventBus)
+LIVE = web.AppKey("live", JellyfinLive)
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -43,10 +50,12 @@ def create_app(settings: Settings) -> web.Application:
     """Build the hub's web app."""
     app = web.Application(middlewares=[_errors_as_json])
     app[SETTINGS] = settings
+    app[BUS] = EventBus()
     app.cleanup_ctx.append(_jellyfin_session)
     app.add_routes(
         [
             web.get("/api/v1/health", health),
+            web.get("/api/v1/ws", live_connection),
             web.get("/api/v1/status", status),
             web.get("/api/v1/libraries", libraries),
             web.get("/api/v1/libraries/{library_id}/items", library_items),
@@ -63,12 +72,18 @@ def create_app(settings: Settings) -> web.Application:
 
 
 async def _jellyfin_session(app: web.Application) -> AsyncIterator[None]:
-    """Open one connection pool to Jellyfin for the hub's lifetime."""
+    """Open one connection pool to Jellyfin, and follow its live updates, for the hub's lifetime."""
+    store = SessionStore(app[SETTINGS].data_dir)
     async with aiohttp.ClientSession() as session:
-        client = JellyfinClient(app[SETTINGS], session)
+        client = JellyfinClient(app[SETTINGS], session, store.device_id)
         app[CLIENT] = client
         app[ART] = ArtCache(client, app[SETTINGS].data_dir)
+        app[LIVE] = JellyfinLive(client, app[BUS], store)
+        following = asyncio.create_task(app[LIVE].run())
         yield
+        following.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await following
 
 
 @web.middleware
@@ -95,10 +110,22 @@ async def health(_: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def live_connection(request: web.Request) -> web.WebSocketResponse:
+    """Serve the live connection the Remote follows changes on."""
+    return await websocket(request, request.app[BUS])
+
+
 async def status(request: web.Request) -> web.Response:
     """Report the hub's version and whether Jellyfin answers and accepts the sign-in."""
     client = request.app[CLIENT]
-    jellyfin: dict[str, Any] = {"url": request.app[SETTINGS].jellyfin_url, "reachable": False, "signed_in": False}
+    live_state = request.app[LIVE].hub_state()["jellyfin"]
+    jellyfin: dict[str, Any] = {
+        "url": request.app[SETTINGS].jellyfin_url,
+        "reachable": False,
+        "signed_in": False,
+        "live": live_state["live"],
+        "live_error": None if live_state["live"] else live_state["error"],
+    }
     try:
         jellyfin |= await client.server_info()
         jellyfin["reachable"] = True

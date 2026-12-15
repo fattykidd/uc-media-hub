@@ -33,6 +33,30 @@ h1 { font-size: 1.25rem; margin: 0; }
 h2 { font-size: 1.05rem; margin: 1.25rem 0 0.6rem; }
 
 .status { font-size: 0.85rem; color: var(--muted); }
+
+.live { margin-left: auto; font-size: 0.85rem; color: var(--muted); }
+.live::before { content: "●"; margin-right: 0.35rem; color: var(--muted); }
+.live.on::before { color: var(--ok); }
+.live.off::before { color: var(--bad); }
+
+.live-panel {
+  margin: 0 1.5rem 2rem;
+  background: var(--panel);
+  border: 1px solid #2a2440;
+  border-radius: 6px;
+}
+
+.live-panel summary { padding: 0.6rem 0.9rem; cursor: pointer; }
+
+.live-panel pre {
+  margin: 0;
+  padding: 0 0.9rem 0.9rem;
+  max-height: 320px;
+  overflow: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
 .status.ok { color: var(--ok); }
 .status.bad { color: var(--bad); }
 .muted { color: var(--muted); font-size: 0.85rem; }

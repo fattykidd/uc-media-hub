@@ -17,8 +17,10 @@ from uc_media_hub.config import ConfigError, Settings
 
 async def test_status_reports_server_and_sign_in(hub: Any) -> None:
     body = await (await hub.get("/api/v1/status")).json()
-    assert body["jellyfin"] | {"url": None} == {
+    assert body["jellyfin"] | {"url": None, "live": None, "live_error": None} == {
         "url": None,
+        "live": None,
+        "live_error": None,
         "reachable": True,
         "signed_in": True,
         "name": "media-server",
@@ -116,7 +118,7 @@ async def test_wrong_api_key_is_explained(hub: Any) -> None:
     assert "API key" in (await response.json())["error"]
 
 
-async def test_unknown_user_is_explained(aiohttp_client: Any, aiohttp_server: Any, fake_jellyfin: FakeJellyfin) -> None:
+async def test_unknown_user_is_explained(aiohttp_server: Any, aiohttp_client: Any, fake_jellyfin: FakeJellyfin) -> None:
     server = await aiohttp_server(fake_jellyfin.app())
     settings = Settings(str(server.make_url("")).rstrip("/"), "test-key", "nobody")
     client = await aiohttp_client(create_app(settings))

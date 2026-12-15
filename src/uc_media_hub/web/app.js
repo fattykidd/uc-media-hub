@@ -129,11 +129,75 @@ async function showDetail(itemId) {
   if (!$("detail").open) $("detail").showModal();
 }
 
+// ---------------------------------------------------------------------------
+// Live connection: the same pattern the Remote will follow. Reconnect at once,
+// then after 1, 2, 4 and up to 10 seconds; each new connection resubscribes.
+// ---------------------------------------------------------------------------
+
+const live = { socket: null, retry: 0, nextId: 1, log: [] };
+
+function logLive(direction, message) {
+  live.log.unshift(`${new Date().toLocaleTimeString()} ${direction} ${JSON.stringify(message)}`);
+  live.log.length = Math.min(live.log.length, 50);
+  $("live-log").textContent = live.log.join("\n");
+  $("live-count").textContent = `(${live.log.length})`;
+}
+
+function setLive(text, state) {
+  $("live").textContent = `Live: ${text}`;
+  $("live").className = `live ${state}`;
+}
+
+function sendLive(msg, data) {
+  const message = { kind: "req", id: live.nextId++, msg, data };
+  logLive("→", message);
+  live.socket.send(JSON.stringify(message));
+}
+
+function onLiveEvent(topic, data) {
+  if (topic === "hub") {
+    const jellyfin = data.jellyfin;
+    if (jellyfin.live) setLive("on", "on");
+    else setLive(jellyfin.error || "Jellyfin live updates are off", "off");
+  } else if (topic === "library" && !data.snapshot) {
+    // Something was watched, resumed or added: refresh the rows that show it.
+    loadContinue().catch(showError);
+    if (state.library) {
+      api(`/libraries/${state.library.id}/latest?limit=20`)
+        .then(({ items }) => $("latest").replaceChildren(...items.map((item) => card(item))))
+        .catch(showError);
+    }
+  }
+}
+
+function connectLive() {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const socket = new WebSocket(`${scheme}://${location.host}/api/v1/ws`);
+  live.socket = socket;
+  socket.addEventListener("open", () => {
+    live.retry = 0;
+    sendLive("subscribe", { topics: ["hub", "library"] });
+  });
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(event.data);
+    logLive("←", message);
+    if (message.kind === "event") onLiveEvent(message.topic, message.data);
+  });
+  socket.addEventListener("close", () => {
+    const wait = live.retry === 0 ? 0 : Math.min(10, 2 ** (live.retry - 1));
+    live.retry += 1;
+    setLive(wait ? `reconnecting in ${wait} s` : "reconnecting", "off");
+    setTimeout(connectLive, wait * 1000);
+  });
+}
+
 $("more").addEventListener("click", () => loadMore().catch(showError));
 $("sort").addEventListener("change", (event) => {
   state.sort = event.target.value;
   if (state.library) openLibrary(state.library, document.querySelector(".libraries .current")).catch(showError);
 });
+
+connectLive();
 
 (async () => {
   if (await loadStatus()) {

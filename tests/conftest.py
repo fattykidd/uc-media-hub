@@ -7,6 +7,8 @@ A fake Jellyfin server for the tests, answering the routes the hub uses.
 # pytest passes fixtures in by the name they are defined under.
 # pylint: disable=redefined-outer-name
 
+import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,8 @@ from uc_media_hub.api import create_app
 from uc_media_hub.config import Settings
 
 API_KEY = "test-key"
+USER_TOKEN = "user-token"
+DEVICE_PATHS = ("/System/Info/Public", "/QuickConnect/Initiate", "/Users/AuthenticateWithQuickConnect", "/socket")
 USER_ID = "a" * 32
 MOVIES = "b" * 32
 SHOWS = "c" * 32
@@ -68,6 +72,13 @@ class FakeJellyfin:
     def __init__(self) -> None:
         self.requests: list[tuple[str, dict[str, str]]] = []
         self.image_requests = 0
+        self.quick_connect_enabled = True
+        self.approved: list[tuple[str, str]] = []
+        self.valid_tokens = {USER_TOKEN}
+        self.sockets: list[web.WebSocketResponse] = []
+        self.socket_headers: list[str] = []
+        self.keep_alives = 0
+        self.socket_open = asyncio.Event()
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._check_key])
@@ -81,6 +92,10 @@ class FakeJellyfin:
                 web.get("/Items/Latest", self.latest),
                 web.get("/Items/{item_id}/Images/{image_type}", self.image),
                 web.get("/Items/{item_id}", self.item),
+                web.post("/QuickConnect/Initiate", self.qc_initiate),
+                web.post("/QuickConnect/Authorize", self.qc_authorize),
+                web.post("/Users/AuthenticateWithQuickConnect", self.qc_authenticate),
+                web.get("/socket", self.socket),
             ]
         )
         return app
@@ -88,11 +103,41 @@ class FakeJellyfin:
     @web.middleware
     async def _check_key(self, request: web.Request, handler: Any) -> web.StreamResponse:
         self.requests.append((request.path, dict(request.query)))
-        if request.path != "/System/Info/Public" and request.headers.get("Authorization") != (
+        if request.path not in DEVICE_PATHS and request.headers.get("Authorization") != (
             f'MediaBrowser Token="{API_KEY}"'
         ):
             raise web.HTTPUnauthorized()
         return await handler(request)
+
+    async def qc_initiate(self, request: web.Request) -> web.Response:
+        assert 'DeviceId="' in request.headers["Authorization"]
+        if not self.quick_connect_enabled:
+            raise web.HTTPUnauthorized(text="Quick connect is disabled")
+        return web.json_response({"Secret": "s3cret", "Code": "123456", "Authenticated": False})
+
+    async def qc_authorize(self, request: web.Request) -> web.Response:
+        self.approved.append((request.query["code"], request.query["userId"]))
+        return web.json_response(True)
+
+    async def qc_authenticate(self, request: web.Request) -> web.Response:
+        assert (await request.json()) == {"Secret": "s3cret"}
+        assert self.approved, "authenticating before the code was approved"
+        return web.json_response({"AccessToken": USER_TOKEN, "User": {"Id": USER_ID}})
+
+    async def socket(self, request: web.Request) -> web.WebSocketResponse:
+        header = request.headers.get("Authorization", "")
+        self.socket_headers.append(header)
+        if not any(f'Token="{token}"' in header for token in self.valid_tokens):
+            raise web.HTTPUnauthorized()
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        self.sockets.append(socket)
+        await socket.send_json({"MessageType": "ForceKeepAlive", "Data": 60})
+        self.socket_open.set()
+        async for message in socket:
+            if json.loads(message.data).get("MessageType") == "KeepAlive":
+                self.keep_alives += 1
+        return socket
 
     async def info(self, _: web.Request) -> web.Response:
         return web.json_response({"ServerName": "media-server", "Version": "10.11.4"})
@@ -162,7 +207,7 @@ def fake_jellyfin() -> FakeJellyfin:
 
 
 @pytest.fixture
-async def hub(aiohttp_client: Any, aiohttp_server: Any, fake_jellyfin: FakeJellyfin, tmp_path: Path) -> Any:
+async def hub(aiohttp_server: Any, aiohttp_client: Any, fake_jellyfin: FakeJellyfin, tmp_path: Path) -> Any:
     """A hub pointed at the fake Jellyfin, with its art cache in a temporary folder."""
     server = await aiohttp_server(fake_jellyfin.app())
     settings = Settings(

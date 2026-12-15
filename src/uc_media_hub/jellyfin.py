@@ -13,6 +13,7 @@ from typing import Any
 
 import aiohttp
 
+from uc_media_hub import __version__
 from uc_media_hub.config import Settings
 from uc_media_hub.models import Item, ItemDetail, Library
 
@@ -59,15 +60,21 @@ class JellyfinError(Exception):
 class JellyfinClient:
     """One user's view of a Jellyfin server."""
 
-    def __init__(self, settings: Settings, session: aiohttp.ClientSession) -> None:
+    def __init__(self, settings: Settings, session: aiohttp.ClientSession, device_id: str) -> None:
         """Set up the client; nothing is sent until the first request."""
         self._base = settings.jellyfin_url
         self._user_name = settings.jellyfin_user
         self._session = session
+        self._device_id = device_id
         self._headers = {"Authorization": f'MediaBrowser Token="{settings.jellyfin_api_key}"'}
         self._user_id: str | None = None
         self._user_lock = asyncio.Lock()
         self._library_types: dict[str, str] = {}
+
+    @property
+    def session(self) -> aiohttp.ClientSession:
+        """Return the connection pool, for the live-updates socket."""
+        return self._session
 
     # =========================================================================
     # Server and user
@@ -205,8 +212,72 @@ class JellyfinClient:
             raise _unreachable(self._base, err) from err
 
     # =========================================================================
+    # Signing in as the user, for live updates
+    # =========================================================================
+
+    async def quick_connect_token(self) -> str:
+        """
+        Sign in as the configured user through Quick Connect and return their access token.
+
+        The hub starts the request and, being an administrator through its API
+        key, approves it for the user itself, so nobody has to type a code.
+        The token is what Jellyfin's live updates need: it sends them only to
+        a user's own sessions, never to an API key.
+
+        :raises JellyfinError: Quick Connect is off, or a step failed
+        """
+        user_id = await self.user_id()
+        started = await self._post_json("/QuickConnect/Initiate", headers=self.device_headers())
+        secret, code = started.get("Secret"), started.get("Code")
+        if not secret or not code:
+            raise JellyfinError("Jellyfin did not start Quick Connect")
+        approved = await self._post_json("/QuickConnect/Authorize", headers=self._headers, code=code, userId=user_id)
+        if approved is not True:
+            raise JellyfinError(f"Jellyfin did not approve Quick Connect for {self._user_name}")
+        signed_in = await self._post_json(
+            "/Users/AuthenticateWithQuickConnect", headers=self.device_headers(), body={"Secret": secret}
+        )
+        token = signed_in.get("AccessToken")
+        if not token:
+            raise JellyfinError("Jellyfin did not return an access token")
+        _LOG.info("Signed in to Jellyfin's live updates as %s", self._user_name)
+        return str(token)
+
+    def device_headers(self, token: str | None = None) -> dict[str, str]:
+        """Return the headers naming the hub as a Jellyfin device, with the user's token when given."""
+        value = (
+            f'MediaBrowser Client="uc-media-hub", Device="uc-media-hub", '
+            f'DeviceId="{self._device_id}", Version="{__version__}"'
+        )
+        return {"Authorization": value + (f', Token="{token}"' if token else "")}
+
+    def socket_url(self) -> str:
+        """Return the address of Jellyfin's live updates socket."""
+        return self._base.replace("http", "ws", 1) + "/socket"
+
+    # =========================================================================
     # Requests
     # =========================================================================
+
+    async def _post_json(
+        self, path: str, headers: dict[str, str], body: dict[str, Any] | None = None, **params: Any
+    ) -> Any:
+        """POST to Jellyfin and return its JSON."""
+        url = f"{self._base}{path}"
+        try:
+            async with self._session.post(
+                url, params=params, json=body, headers=headers, timeout=REQUEST_TIMEOUT
+            ) as resp:
+                if resp.status == 401 and path.startswith("/QuickConnect"):
+                    raise JellyfinError(
+                        "Quick Connect is turned off in Jellyfin: turn it on under Dashboard → General", 409
+                    )
+                _raise_for_status(resp.status, url)
+                return await resp.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise _unreachable(self._base, err) from err
+        except ValueError as err:
+            raise JellyfinError(f"Jellyfin sent something that is not JSON for {path}") from err
 
     async def _get_json(self, path: str, authorized: bool = True, **params: Any) -> Any:
         """GET a path from Jellyfin and return its JSON."""
