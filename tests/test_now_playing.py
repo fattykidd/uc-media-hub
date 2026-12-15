@@ -49,7 +49,7 @@ async def test_home_assistant_players_and_jellyfin_sessions(
         assert [source["source"] for source in snapshot] == ["media_player.batocera"], "idle players are left out"
         batocera = snapshot[0]
         assert batocera["title"] == "Super Metroid"
-        assert batocera["subtitle"] == "snes"
+        assert batocera["subtitle"] == "snes", "the source wins over the app name"
         assert batocera["art"].startswith("http://") and batocera["art"].endswith("token=abc")
         hub = (await receive(socket, "event", "hub"))["data"]
         assert hub["home_assistant"] == {"configured": True, "connected": True, "error": None}

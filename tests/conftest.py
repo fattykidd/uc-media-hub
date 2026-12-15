@@ -214,7 +214,8 @@ class FakeHomeAssistant:
                 "attributes": {
                     "friendly_name": "Batocera",
                     "media_title": "Super Metroid",
-                    "app_name": "snes",
+                    "app_name": "libretro/snes9x",
+                    "source": "snes",
                     "entity_picture": "/api/media_player_proxy/media_player.batocera?token=abc",
                 },
             },

@@ -167,7 +167,7 @@ def _ha_source(entity_id: str, state: dict[str, Any], ha_url: str) -> dict[str, 
 
 
 def _ha_subtitle(attributes: dict[str, Any]) -> str | None:
-    """Return the second line: show and episode, artist and album, or the app playing."""
+    """Return the second line: show and episode, artist and album, the source (Batocera's system), or the app."""
     series = attributes.get("media_series_name")
     if series:
         season, episode = attributes.get("media_season"), attributes.get("media_episode")
@@ -176,8 +176,12 @@ def _ha_subtitle(attributes: dict[str, Any]) -> str | None:
     artist, album = attributes.get("media_artist"), attributes.get("media_album_name")
     if artist or album:
         return " · ".join(str(part) for part in (artist, album) if part)
-    app = attributes.get("app_name")
-    return str(app) if app and app != attributes.get("media_title") else None
+    title = attributes.get("media_title")
+    for field in ("source", "app_name"):
+        value = attributes.get(field)
+        if value and value != title:
+            return str(value)
+    return None
 
 
 def _differs(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> bool:
