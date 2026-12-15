@@ -1,0 +1,14 @@
+services:
+  uc-media-hub:
+    build: .
+    image: uc-media-hub:local
+    container_name: uc-media-hub
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - HUB_DATA=/data
+      - TZ=America/Regina
+    ports:
+      - "${HUB_PORT:-9200}:${HUB_PORT:-9200}"
+    volumes:
+      - ./data:/data

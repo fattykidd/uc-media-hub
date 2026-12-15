@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>uc-media-hub</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>uc-media-hub</h1>
+    <span id="status" class="status">Checking Jellyfin…</span>
+  </header>
+  <nav id="libraries" class="libraries" aria-label="Libraries"></nav>
+
+  <main>
+    <section id="continue-section" hidden>
+      <h2>Continue watching</h2>
+      <div id="continue" class="row"></div>
+    </section>
+    <section id="latest-section" hidden>
+      <h2>Recently added</h2>
+      <div id="latest" class="row"></div>
+    </section>
+    <section id="wall-section" hidden>
+      <div class="wall-header">
+        <h2 id="wall-title">Library</h2>
+        <label>Sort
+          <select id="sort">
+            <option value="name">Name</option>
+            <option value="added">Date added</option>
+            <option value="year">Year</option>
+            <option value="played">Last played</option>
+            <option value="score">Score</option>
+          </select>
+        </label>
+        <span id="wall-count" class="muted"></span>
+      </div>
+      <div id="wall" class="wall"></div>
+      <button id="more" class="more" hidden>Load more</button>
+    </section>
+  </main>
+
+  <dialog id="detail">
+    <div id="detail-body"></div>
+    <form method="dialog"><button class="close">Close</button></form>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

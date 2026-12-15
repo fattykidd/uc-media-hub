@@ -1,0 +1,142 @@
+// Test page for uc-media-hub: shows what the hub serves, the way the Remote will ask for it.
+"use strict";
+
+const PAGE = 60;
+const state = { library: null, sort: "name", loaded: 0, total: 0 };
+const $ = (id) => document.getElementById(id);
+
+async function api(path) {
+  const response = await fetch(`/api/v1${path}`);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || `${response.status} ${response.statusText}`);
+  return body;
+}
+
+function showError(error) {
+  $("status").textContent = error.message;
+  $("status").className = "status bad";
+}
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((child) => child !== null && child !== undefined));
+  return node;
+}
+
+function subtitleFor(item) {
+  if (item.subtitle) return item.subtitle;
+  if (item.kind === "series" && item.unplayed) return `${item.unplayed} unwatched`;
+  return item.year ? String(item.year) : "";
+}
+
+function card(item, wide = false) {
+  const picture = wide ? item.still || item.backdrop : item.poster;
+  const art = el("div", { className: "art" },
+    picture ? el("img", { src: picture, alt: "", loading: "lazy" }) : el("div", { className: "placeholder", textContent: item.name }),
+    item.progress ? el("div", { className: "progress", style: `width:${item.progress}%` }) : null,
+    item.unplayed ? el("div", { className: "badge", textContent: item.unplayed }) : null,
+  );
+  const button = el("button", { className: wide ? "card wide" : "card", title: item.name },
+    art,
+    el("div", { className: "name", textContent: item.name }),
+    el("div", { className: "sub", textContent: subtitleFor(item) }),
+  );
+  button.addEventListener("click", () => showDetail(item.id).catch(showError));
+  return button;
+}
+
+async function loadStatus() {
+  const status = $("status");
+  try {
+    const { hub, jellyfin } = await api("/status");
+    if (jellyfin.signed_in) {
+      status.textContent = `Hub ${hub.version} · ${jellyfin.name} (Jellyfin ${jellyfin.version})`;
+      status.className = "status ok";
+      return true;
+    }
+    status.textContent = jellyfin.error || "Jellyfin is not answering";
+  } catch (error) {
+    status.textContent = error.message;
+  }
+  status.className = "status bad";
+  return false;
+}
+
+async function loadLibraries() {
+  const { libraries } = await api("/libraries");
+  const nav = $("libraries");
+  nav.replaceChildren(...libraries.map((library) => {
+    const button = el("button", { textContent: library.name });
+    button.addEventListener("click", () => openLibrary(library, button).catch(showError));
+    return button;
+  }));
+  const first = libraries.findIndex((library) => ["movies", "shows"].includes(library.kind));
+  if (first >= 0) await openLibrary(libraries[first], nav.children[first]);
+}
+
+async function loadContinue() {
+  const { items } = await api("/continue?limit=20");
+  $("continue").replaceChildren(...items.map((item) => card(item, true)));
+  $("continue-section").hidden = items.length === 0;
+}
+
+async function openLibrary(library, button) {
+  for (const other of $("libraries").children) other.classList.toggle("current", other === button);
+  state.library = library;
+  state.loaded = 0;
+  $("wall-title").textContent = library.name;
+  $("wall").replaceChildren();
+  $("wall-section").hidden = false;
+
+  const latest = await api(`/libraries/${library.id}/latest?limit=20`);
+  $("latest").replaceChildren(...latest.items.map((item) => card(item)));
+  $("latest-section").hidden = latest.items.length === 0;
+  await loadMore();
+}
+
+async function loadMore() {
+  const { id } = state.library;
+  const page = await api(`/libraries/${id}/items?start=${state.loaded}&limit=${PAGE}&sort=${state.sort}`);
+  if (state.library.id !== id) return; // switched library while loading
+  $("wall").append(...page.items.map((item) => card(item)));
+  state.loaded += page.items.length;
+  state.total = page.total;
+  $("wall-count").textContent = `${state.total} items`;
+  $("more").hidden = state.loaded >= state.total;
+}
+
+async function showDetail(itemId) {
+  const item = await api(`/items/${itemId}`);
+  const facts = [item.year, item.runtime && `${item.runtime} min`, item.rating, item.score && `★ ${item.score}`].filter(Boolean);
+  const media = [["Video", item.video], ["Audio", item.audio], ["Versions", item.versions > 1 ? item.versions : null], ["Genres", item.genres.join(", ")]]
+    .filter(([, value]) => value);
+  const body = $("detail-body");
+  body.replaceChildren(
+    el("div", { className: "detail-hero", style: item.backdrop || item.still ? `background-image:url('${item.backdrop || item.still}')` : "" }),
+    el("div", { className: "detail-text" },
+      el("h3", { textContent: item.name }),
+      item.subtitle ? el("div", { className: "facts", textContent: item.subtitle }) : null,
+      el("div", { className: "facts", textContent: facts.join(" · ") }),
+      item.tagline ? el("p", { className: "tagline", textContent: item.tagline }) : null,
+      item.overview ? el("p", { textContent: item.overview }) : null,
+      media.length ? el("dl", {}, ...media.flatMap(([label, value]) => [el("dt", { textContent: label }), el("dd", { textContent: value })])) : null,
+    ),
+  );
+  if (["series", "season", "collection"].includes(item.kind)) {
+    const { items } = await api(`/items/${itemId}/children`);
+    body.querySelector(".detail-text").append(el("h2", { textContent: "Inside" }), el("div", { className: "row" }, ...items.map((child) => card(child, item.kind === "season"))));
+  }
+  if (!$("detail").open) $("detail").showModal();
+}
+
+$("more").addEventListener("click", () => loadMore().catch(showError));
+$("sort").addEventListener("change", (event) => {
+  state.sort = event.target.value;
+  if (state.library) openLibrary(state.library, document.querySelector(".libraries .current")).catch(showError);
+});
+
+(async () => {
+  if (await loadStatus()) {
+    await Promise.all([loadLibraries(), loadContinue()]).catch(showError);
+  }
+})();
