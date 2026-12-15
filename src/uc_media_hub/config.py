@@ -38,6 +38,31 @@ class Settings:
     log_level: str = "INFO"
     """DEBUG, INFO, WARNING or ERROR."""
 
+    ha_url: str = ""
+    """Home Assistant address, e.g. http://192.168.50.10:8123; empty leaves Home Assistant out."""
+
+    ha_token: str = ""
+    """A long-lived access token from Home Assistant."""
+
+    ha_media_players: tuple[str, ...] = ()
+    """The Home Assistant media players shown in now playing; empty means all of them."""
+
+    remote_host: str = ""
+    """The Remote's address, e.g. 192.168.50.52; empty leaves activities out."""
+
+    remote_pin: str = ""
+    """The Remote's web configurator PIN, used once to make the hub's API key."""
+
+    @property
+    def remote_enabled(self) -> bool:
+        """Tell whether the Remote is set up."""
+        return bool(self.remote_host)
+
+    @property
+    def ha_enabled(self) -> bool:
+        """Tell whether Home Assistant is set up."""
+        return bool(self.ha_url and self.ha_token)
+
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
         """
@@ -69,6 +94,15 @@ class Settings:
         if log_level not in ("DEBUG", "INFO", "WARNING", "ERROR"):
             raise ConfigError(f"LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR, got {log_level!r}")
 
+        ha_url = env.get("HA_URL", "").strip().rstrip("/")
+        ha_token = env.get("HA_TOKEN", "").strip()
+        if ha_url and not ha_url.startswith(("http://", "https://")):
+            raise ConfigError(f"HA_URL must start with http:// or https://, got {ha_url!r}")
+        if bool(ha_url) != bool(ha_token):
+            raise ConfigError("Home Assistant needs both HA_URL and HA_TOKEN, or neither")
+        remote_host = env.get("REMOTE_HOST", "").strip().removeprefix("http://").rstrip("/")
+        players = tuple(name.strip() for name in env.get("HA_MEDIA_PLAYERS", "").split(",") if name.strip())
+
         return cls(
             jellyfin_url=url,
             jellyfin_api_key=env["JELLYFIN_API_KEY"].strip(),
@@ -76,4 +110,9 @@ class Settings:
             port=port,
             data_dir=Path(env.get("HUB_DATA", DEFAULT_DATA)),
             log_level=log_level,
+            ha_url=ha_url,
+            ha_token=ha_token,
+            ha_media_players=players,
+            remote_host=remote_host,
+            remote_pin=env.get("REMOTE_PIN", "").strip(),
         )

@@ -29,10 +29,18 @@ function subtitleFor(item) {
   return item.year ? String(item.year) : "";
 }
 
+function picture(src, label) {
+  const fallback = () => el("div", { className: "placeholder", textContent: label });
+  if (!src) return fallback();
+  const img = el("img", { src, alt: "", loading: "lazy" });
+  img.addEventListener("error", () => img.replaceWith(fallback()));
+  return img;
+}
+
 function card(item, wide = false) {
-  const picture = wide ? item.still || item.backdrop : item.poster;
+  const src = wide ? item.still || item.backdrop : item.poster;
   const art = el("div", { className: "art" },
-    picture ? el("img", { src: picture, alt: "", loading: "lazy" }) : el("div", { className: "placeholder", textContent: item.name }),
+    picture(src, item.name),
     item.progress ? el("div", { className: "progress", style: `width:${item.progress}%` }) : null,
     item.unplayed ? el("div", { className: "badge", textContent: item.unplayed }) : null,
   );
@@ -154,11 +162,32 @@ function sendLive(msg, data) {
   live.socket.send(JSON.stringify(message));
 }
 
+function playingCard(source) {
+  const art = el("div", { className: "art" },
+    picture(source.art, source.title || source.name),
+  );
+  const state = source.state === "paused" ? "Paused · " : "";
+  const button = el("button", { className: "card wide", title: `${source.title} on ${source.name}` },
+    art,
+    el("div", { className: "name", textContent: source.title || source.name }),
+    el("div", { className: "sub", textContent: `${state}${source.name}${source.subtitle ? " · " + source.subtitle : ""}` }),
+  );
+  if (source.item_id) button.addEventListener("click", () => showDetail(source.item_id).catch(showError));
+  return button;
+}
+
 function onLiveEvent(topic, data) {
   if (topic === "hub") {
     const jellyfin = data.jellyfin;
     if (jellyfin.live) setLive("on", "on");
     else setLive(jellyfin.error || "Jellyfin live updates are off", "off");
+  } else if (topic === "now_playing") {
+    $("playing").replaceChildren(...data.sources.map(playingCard));
+    $("playing-section").hidden = data.sources.length === 0;
+  } else if (topic === "activity") {
+    const names = data.current.map((activity) => activity.name).join(", ");
+    const stale = data.remote.configured && !data.remote.connected ? " (Remote asleep)" : "";
+    $("activity").textContent = data.remote.configured ? `Activity: ${names || "none"}${stale}` : "";
   } else if (topic === "library" && !data.snapshot) {
     // Something was watched, resumed or added: refresh the rows that show it.
     loadContinue().catch(showError);
@@ -176,7 +205,7 @@ function connectLive() {
   live.socket = socket;
   socket.addEventListener("open", () => {
     live.retry = 0;
-    sendLive("subscribe", { topics: ["hub", "library"] });
+    sendLive("subscribe", { topics: ["hub", "library", "now_playing", "activity"] });
   });
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);

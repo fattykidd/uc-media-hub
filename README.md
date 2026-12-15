@@ -4,7 +4,7 @@ The media side of a custom [Unfolded Circle](https://www.unfoldedcircle.com/) Re
 
 uc-media-hub runs in Docker on your server. It reads your Jellyfin libraries, Continue Watching and artwork, and serves them to the Remote in one small, stable shape, with every picture already sized for the Remote's screen. The Remote never has to talk to Jellyfin or shrink a poster itself.
 
-> **Early days.** So far: Jellyfin libraries and artwork, and a live connection that tells the Remote the moment something is watched or added, with a test page to try both. The Remote UI that uses it, now playing, state tracking across activities and automations come later.
+> **Early days.** So far: Jellyfin libraries and artwork, and a live connection that tells the Remote what's playing on every player, which activity is running, and the moment something is watched or added. A test page shows it all. The Remote UI that uses it, and automations, come later.
 
 ## What it does
 
@@ -13,7 +13,11 @@ uc-media-hub runs in Docker on your server. It reads your Jellyfin libraries, Co
 - Gives the details an info screen needs: overview, tagline, genres, running time, ratings, video and audio track, and how many versions a movie has.
 - Lists what's inside shows, seasons and collections.
 - Serves posters, backdrops and stills at the Remote's sizes. Jellyfin crops and scales each one once; the hub keeps it on disk, so the next request never reaches Jellyfin.
-- Keeps a live connection open for the Remote and passes on changes as they happen: something watched, resumed, added or removed in Jellyfin, and whether Jellyfin is reachable.
+- Keeps a live connection open for the Remote and passes on changes as they happen:
+  - **Now playing** on every player, in one list. Anything playing from Jellyfin (JellyELEC included) comes from Jellyfin itself, with the exact item's poster and details; other players (Batocera, a WiiM, an Apple TV...) come from Home Assistant.
+  - **The running activity**, from the Remote.
+  - **Library changes:** something watched, resumed, added or removed in Jellyfin.
+  - **The hub's connections:** whether Jellyfin, Home Assistant and the Remote are reachable.
 
 ## Requirements
 
@@ -38,6 +42,9 @@ uc-media-hub runs in Docker on your server. It reads your Jellyfin libraries, Co
    | `JELLYFIN_URL` | Your Jellyfin server, as you open it in a browser, e.g. `http://192.168.1.10:8096` |
    | `JELLYFIN_API_KEY` | The API key you made |
    | `JELLYFIN_USER` | The Jellyfin user whose libraries and watched status to show |
+   | `HA_URL`, `HA_TOKEN` | Optional. Home Assistant's address, e.g. `http://192.168.1.20:8123`, and a long-lived access token (your HA profile → **Security** → **Long-lived access tokens**). Adds players outside Jellyfin to now playing |
+   | `HA_MEDIA_PLAYERS` | Optional. The Home Assistant media players to show, comma-separated, e.g. `media_player.batocera,media_player.wiim_pro`; empty shows them all |
+   | `REMOTE_HOST`, `REMOTE_PIN` | Optional. The Remote's address and its web configurator PIN (on the Remote under **Settings → Profile**). The hub uses the PIN once to make its own API key, kept in `data/`, to follow activities |
    | `HUB_PORT` | The port the hub listens on; `9200` unless that's taken |
    | `LOG_LEVEL` | `INFO`, or `DEBUG` when chasing a problem |
 
@@ -57,7 +64,7 @@ Artwork is cached in the `data` folder next to `docker-compose.yml`. It's safe t
 
 Jellyfin only sends its live "watched" and "added" updates to a signed-in user, never to an API key. So the hub signs in as `JELLYFIN_USER` through Quick Connect, by itself: it starts the request and, since API keys act as an administrator, approves it for that user in the same step. Nobody has to type a code, and no password is stored.
 
-The hub then shows up in Jellyfin under **Dashboard → Devices** as `uc-media-hub`. Deleting that device signs it out; it signs in again on its own within a minute. If Quick Connect is turned off, everything else keeps working, and the test page says live updates are off and why.
+The same sign-in shows what each of your Jellyfin players is playing, which is how now playing knows the exact item JellyELEC is showing. The hub then shows up in Jellyfin under **Dashboard → Devices** as `uc-media-hub`. Deleting that device signs it out; it signs in again on its own within a minute. If Quick Connect is turned off, everything else keeps working, and the test page says live updates are off and why.
 
 ## API
 
@@ -114,8 +121,21 @@ Every message on `/api/v1/ws` is one JSON object with a `kind`: the client sends
 
 | Topic | Sent when | Data |
 |---|---|---|
-| `hub` | Jellyfin or its live updates go up or down | `version`, `jellyfin`: `reachable`, `signed_in`, `live`, `error` |
+| `hub` | A connection goes up or down | `version`; `jellyfin`: `reachable`, `signed_in`, `live`, `error`; `home_assistant` and `remote`: `configured`, `connected`, `error` |
 | `library` | Something is watched, resumed, added, changed or removed | `changes`: a list of `{reason, items}`; `reason` is `played`, `progress`, `updated`, `added` or `removed`, `items` the item ids |
+| `now_playing` | A player starts, pauses, stops, changes title or seeks | `sources`: one per player playing or paused, below |
+| `activity` | An activity starts or stops, or the Remote sleeps or wakes | `current`: the running activities; `activities`: all of them, each `{id, name, state}`; `remote`: `configured`, `connected`, `error` |
+
+A now-playing source:
+
+```json
+{"source": "jellyfin:…", "name": "JellyELEC", "origin": "jellyfin", "state": "playing",
+ "title": "Arrival", "subtitle": "2016", "item_id": "…", "kind": "movie",
+ "poster": "/art/…/poster.jpg?tag=…", "art": "/art/…/backdrop.jpg?tag=…",
+ "position": 1834, "duration": 6960, "updated_at": "2026-12-14T23:05:00Z"}
+```
+
+`origin` is `jellyfin` or `home_assistant`; only Jellyfin's sources have an `item_id` and `poster`. `position` is in seconds at `updated_at`: plain progress doesn't send a message, so a client moves its progress bar on its own clock and only hears about pauses, seeks and changes. A player that both Jellyfin and Home Assistant report (JellyELEC as a Jellyfin session and a Kodi player) shows once, from Jellyfin. When the Remote sleeps, the last known activities stay in `activity` with `remote.connected` false.
 
 Each subscription starts with a snapshot (`"snapshot": true`) holding the current state, so a client that reconnects after sleeping is up to date at once; nothing missed is replayed. Library changes are gathered for a second and sent together. The client refetches only the items it shows.
 

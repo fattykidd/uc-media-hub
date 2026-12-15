@@ -34,7 +34,8 @@ h2 { font-size: 1.05rem; margin: 1.25rem 0 0.6rem; }
 
 .status { font-size: 0.85rem; color: var(--muted); }
 
-.live { margin-left: auto; font-size: 0.85rem; color: var(--muted); }
+#activity { margin-left: auto; }
+.live { font-size: 0.85rem; color: var(--muted); }
 .live::before { content: "●"; margin-right: 0.35rem; color: var(--muted); }
 .live.on::before { color: var(--ok); }
 .live.off::before { color: var(--bad); }

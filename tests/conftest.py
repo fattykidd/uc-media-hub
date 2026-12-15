@@ -20,6 +20,7 @@ from uc_media_hub.config import Settings
 
 API_KEY = "test-key"
 USER_TOKEN = "user-token"
+HA_TOKEN = "ha-token"
 DEVICE_PATHS = ("/System/Info/Public", "/QuickConnect/Initiate", "/Users/AuthenticateWithQuickConnect", "/socket")
 USER_ID = "a" * 32
 MOVIES = "b" * 32
@@ -199,6 +200,82 @@ class FakeJellyfin:
             raise web.HTTPNotFound()
         assert request.query["format"] == "Jpg"
         return web.Response(body=JPEG, content_type="image/jpeg")
+
+
+class FakeHomeAssistant:
+    """Answers Home Assistant's WebSocket API: sign-in, get_states, subscribe_events."""
+
+    def __init__(self) -> None:
+        self.states: list[dict[str, Any]] = [
+            {
+                "entity_id": "media_player.batocera",
+                "state": "playing",
+                "last_updated": "2026-12-14T23:00:00+00:00",
+                "attributes": {
+                    "friendly_name": "Batocera",
+                    "media_title": "Super Metroid",
+                    "app_name": "snes",
+                    "entity_picture": "/api/media_player_proxy/media_player.batocera?token=abc",
+                },
+            },
+            {"entity_id": "media_player.wiim", "state": "idle", "attributes": {"friendly_name": "WiiM Pro"}},
+            {"entity_id": "light.theater", "state": "on", "attributes": {}},
+        ]
+        self.sockets: list[web.WebSocketResponse] = []
+        self.subscribed = asyncio.Event()
+
+    def app(self) -> web.Application:
+        app = web.Application()
+        app.add_routes([web.get("/api/websocket", self.socket)])
+        return app
+
+    async def socket(self, request: web.Request) -> web.WebSocketResponse:
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        await socket.send_json({"type": "auth_required", "ha_version": "2026.12.0"})
+        auth = await socket.receive_json()
+        if auth.get("access_token") != HA_TOKEN:
+            await socket.send_json({"type": "auth_invalid", "message": "Invalid access token"})
+            await socket.close()
+            return socket
+        await socket.send_json({"type": "auth_ok"})
+        self.sockets.append(socket)
+        async for message in socket:
+            command = json.loads(message.data)
+            if command["type"] == "get_states":
+                await socket.send_json({"id": command["id"], "type": "result", "success": True, "result": self.states})
+            elif command["type"] == "subscribe_events":
+                await socket.send_json({"id": command["id"], "type": "result", "success": True, "result": None})
+                self.subscribed.set()
+        return socket
+
+    async def change(self, entity_id: str, new_state: dict[str, Any] | None) -> None:
+        """Report a state change to the hub."""
+        event = {"event_type": "state_changed", "data": {"entity_id": entity_id, "new_state": new_state}}
+        await self.sockets[-1].send_json({"id": 2, "type": "event", "event": event})
+
+
+@pytest.fixture
+def fake_ha() -> FakeHomeAssistant:
+    return FakeHomeAssistant()
+
+
+@pytest.fixture
+async def hub_with_ha(
+    aiohttp_server: Any, aiohttp_client: Any, fake_jellyfin: FakeJellyfin, fake_ha: FakeHomeAssistant, tmp_path: Path
+) -> Any:
+    """A hub pointed at the fake Jellyfin and the fake Home Assistant."""
+    jellyfin = await aiohttp_server(fake_jellyfin.app())
+    home_assistant = await aiohttp_server(fake_ha.app())
+    settings = Settings(
+        jellyfin_url=str(jellyfin.make_url("")).rstrip("/"),
+        jellyfin_api_key=API_KEY,
+        jellyfin_user="fattykidd",
+        data_dir=tmp_path,
+        ha_url=str(home_assistant.make_url("")).rstrip("/"),
+        ha_token=HA_TOKEN,
+    )
+    return await aiohttp_client(create_app(settings))
 
 
 @pytest.fixture

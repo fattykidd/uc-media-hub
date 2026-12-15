@@ -13,7 +13,7 @@ from typing import Any, Protocol
 
 _LOG = logging.getLogger(__name__)
 
-TOPICS = ("hub", "library")
+TOPICS = ("hub", "library", "now_playing", "activity")
 """The topics this version of the hub offers."""
 
 

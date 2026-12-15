@@ -18,9 +18,11 @@ from typing import Any
 
 import aiohttp
 
-from uc_media_hub import __version__
 from uc_media_hub.events import EventBus
 from uc_media_hub.jellyfin import JellyfinClient, JellyfinError
+from uc_media_hub.nowplaying import NowPlaying
+from uc_media_hub.reconnect import NETWORK_ERRORS, stay_connected
+from uc_media_hub.status import HubStatus
 
 _LOG = logging.getLogger(__name__)
 
@@ -32,6 +34,9 @@ KEEP_ALIVE_SECONDS = 30
 
 RETRY_SECONDS = (2, 5, 10, 30, 60)
 """Waits between reconnection attempts; the last repeats."""
+
+SESSIONS_EVERY_MS = 10_000
+"""How often Jellyfin resends its sessions; starts and stops come at once regardless."""
 
 SESSION_FILE = "jellyfin-session.json"
 
@@ -64,43 +69,42 @@ class SessionStore:  # pylint: disable=too-few-public-methods
             _LOG.warning("Could not save the Jellyfin session to %s: %s", self._path, err)
 
 
-class JellyfinLive:
+class JellyfinLive:  # pylint: disable=too-few-public-methods
     """Follows Jellyfin's live updates and reports them on the bus."""
 
-    def __init__(self, client: JellyfinClient, bus: EventBus, store: SessionStore) -> None:
+    def __init__(
+        self, client: JellyfinClient, bus: EventBus, store: SessionStore, status: HubStatus, now_playing: NowPlaying
+    ) -> None:
         """Set up; nothing connects until run()."""
         self._client = client
         self._bus = bus
         self._store = store
-        self._status: dict[str, Any] = {"reachable": False, "signed_in": False, "live": False, "error": None}
+        self._status = status
+        self._now_playing = now_playing
+        self._user_id = ""
         self._pending: dict[str, set[str]] = {}
         self._flush: asyncio.TimerHandle | None = None
-        bus.set_snapshot("hub", self.hub_state)
         bus.set_snapshot("library", dict)
-
-    def hub_state(self) -> dict[str, Any]:
-        """Return the hub topic's state: the hub's version and how Jellyfin is doing."""
-        return {"version": __version__, "jellyfin": dict(self._status)}
 
     async def run(self) -> None:
         """Stay connected to Jellyfin's live updates, reconnecting whenever the connection drops."""
-        failures = 0
-        while True:
-            try:
-                await self._follow()
-                failures = 0
-            except JellyfinError as err:
-                # 503 means Jellyfin didn't answer; anything else came from Jellyfin itself.
-                self._set_status(reachable=err.status != 503, signed_in=False, live=False, error=str(err))
-            except (aiohttp.ClientError, TimeoutError, OSError) as err:
-                self._set_status(reachable=False, live=False, error=f"Live updates lost: {err or type(err).__name__}")
-            wait = RETRY_SECONDS[min(failures, len(RETRY_SECONDS) - 1)]
-            failures += 1
-            _LOG.info("Reconnecting to Jellyfin's live updates in %d s", wait)
-            await asyncio.sleep(wait)
+        await stay_connected(self._follow, self._lost, RETRY_SECONDS, (JellyfinError,))
+
+    def _lost(self, err: BaseException | None) -> None:
+        """Report why the live updates stopped, and forget the sessions they were reporting."""
+        if isinstance(err, JellyfinError):
+            # 503 means Jellyfin didn't answer; anything else came from Jellyfin itself.
+            self._status.set_jellyfin(reachable=err.status != 503, signed_in=False, live=False, error=str(err))
+        elif isinstance(err, NETWORK_ERRORS):
+            error = f"Live updates lost: {err or type(err).__name__}"
+            self._status.set_jellyfin(reachable=False, live=False, error=error)
+        else:
+            self._status.set_jellyfin(live=False, error="Jellyfin closed the live-updates connection")
+        self._now_playing.update_jellyfin([], self._user_id)
 
     async def _follow(self) -> None:
         """Connect once and read Jellyfin's messages until the connection ends."""
+        self._user_id = await self._client.user_id()
         if not self._store.token:
             self._store.set_token(await self._client.quick_connect_token())
         session = self._client.session
@@ -116,8 +120,9 @@ class JellyfinLive:
             raise
 
         async with socket:
-            self._set_status(reachable=True, signed_in=True, live=True, error=None)
+            self._status.set_jellyfin(reachable=True, signed_in=True, live=True, error=None)
             _LOG.info("Following Jellyfin's live updates")
+            await socket.send_json({"MessageType": "SessionsStart", "Data": f"0,{SESSIONS_EVERY_MS}"})
             keep_alive = asyncio.create_task(self._keep_alive(socket, KEEP_ALIVE_SECONDS))
             try:
                 async for message in socket:
@@ -125,7 +130,6 @@ class JellyfinLive:
                         keep_alive = self._handle(socket, message.data, keep_alive)
             finally:
                 keep_alive.cancel()
-        self._set_status(live=False, error="Jellyfin closed the live-updates connection")
 
     def _handle(self, socket: aiohttp.ClientWebSocketResponse, text: str, keep_alive: asyncio.Task[None]) -> Any:
         """Act on one of Jellyfin's messages; returns the keep-alive task, replaced if Jellyfin set its pace."""
@@ -140,6 +144,8 @@ class JellyfinLive:
         if kind == "UserDataChanged" and isinstance(data, dict):
             for entry in data.get("UserDataList") or []:
                 self._note(_user_data_reason(entry), entry.get("ItemId"))
+        elif kind == "Sessions" and isinstance(data, list):
+            self._now_playing.update_jellyfin(data, self._user_id)
         elif kind == "LibraryChanged" and isinstance(data, dict):
             for field, reason in (("ItemsAdded", "added"), ("ItemsUpdated", "updated"), ("ItemsRemoved", "removed")):
                 for item_id in data.get(field) or []:
@@ -161,15 +167,6 @@ class JellyfinLive:
         self._pending = {}
         if changes:
             self._bus.publish("library", {"changes": changes})
-
-    def _set_status(self, **changes: Any) -> None:
-        """Update how Jellyfin is doing, telling the hub topic when anything changed."""
-        updated = self._status | changes
-        if updated != self._status:
-            self._status = updated
-            if updated["error"]:
-                _LOG.warning("%s", updated["error"])
-            self._bus.publish("hub", self.hub_state())
 
     @staticmethod
     async def _keep_alive(socket: aiohttp.ClientWebSocketResponse, every: float) -> None:

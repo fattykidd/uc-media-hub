@@ -1,6 +1,6 @@
 [project]
 name = "uc-media-hub"
-version = "0.2.0"
+version = "0.3.0"
 description = "Media hub for a custom Unfolded Circle Remote UI: libraries and artwork from Jellyfin, sized for the Remote"
 readme = "README.md"
 license = "MIT"

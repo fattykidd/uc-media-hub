@@ -22,8 +22,12 @@ from uc_media_hub import __version__
 from uc_media_hub.art import ArtCache
 from uc_media_hub.config import Settings
 from uc_media_hub.events import EventBus
+from uc_media_hub.homeassistant import HomeAssistant
 from uc_media_hub.jellyfin import SORTS, JellyfinClient, JellyfinError
 from uc_media_hub.live import JellyfinLive, SessionStore
+from uc_media_hub.nowplaying import NowPlaying
+from uc_media_hub.remote import Remote
+from uc_media_hub.status import HubStatus
 from uc_media_hub.ws import websocket
 
 _LOG = logging.getLogger(__name__)
@@ -41,7 +45,8 @@ CLIENT = web.AppKey("client", JellyfinClient)
 ART = web.AppKey("art", ArtCache)
 SETTINGS = web.AppKey("settings", Settings)
 BUS = web.AppKey("bus", EventBus)
-LIVE = web.AppKey("live", JellyfinLive)
+STATUS = web.AppKey("status", HubStatus)
+HOME_ASSISTANT = web.AppKey("home_assistant", HomeAssistant)
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -51,6 +56,7 @@ def create_app(settings: Settings) -> web.Application:
     app = web.Application(middlewares=[_errors_as_json])
     app[SETTINGS] = settings
     app[BUS] = EventBus()
+    app[STATUS] = HubStatus(app[BUS], settings.ha_enabled, settings.remote_enabled)
     app.cleanup_ctx.append(_jellyfin_session)
     app.add_routes(
         [
@@ -72,18 +78,48 @@ def create_app(settings: Settings) -> web.Application:
 
 
 async def _jellyfin_session(app: web.Application) -> AsyncIterator[None]:
-    """Open one connection pool to Jellyfin, and follow its live updates, for the hub's lifetime."""
-    store = SessionStore(app[SETTINGS].data_dir)
+    """Open the connections to Jellyfin and Home Assistant, and follow their updates, for the hub's lifetime."""
+    settings, hub_status = app[SETTINGS], app[STATUS]
+    store = SessionStore(settings.data_dir)
+    now_playing = NowPlaying(app[BUS], settings.ha_url, settings.ha_media_players)
     async with aiohttp.ClientSession() as session:
-        client = JellyfinClient(app[SETTINGS], session, store.device_id)
+        client = JellyfinClient(settings, session, store.device_id)
         app[CLIENT] = client
-        app[ART] = ArtCache(client, app[SETTINGS].data_dir)
-        app[LIVE] = JellyfinLive(client, app[BUS], store)
-        following = asyncio.create_task(app[LIVE].run())
+        app[ART] = ArtCache(client, settings.data_dir)
+        following = [asyncio.create_task(JellyfinLive(client, app[BUS], store, hub_status, now_playing).run())]
+        if settings.ha_enabled:
+
+            def on_ha_status(ha_status: dict[str, Any]) -> None:
+                hub_status.set_home_assistant(**ha_status)
+                if not ha_status["connected"]:
+                    now_playing.clear_ha()
+
+            app[HOME_ASSISTANT] = HomeAssistant(
+                settings.ha_url, settings.ha_token, session, now_playing.update_ha, on_ha_status
+            )
+            following.append(asyncio.create_task(app[HOME_ASSISTANT].run()))
+        following += _follow_remote(app, session)
         yield
-        following.cancel()
+        for task in following:
+            task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
-            await following
+            await asyncio.gather(*following)
+
+
+def _follow_remote(app: web.Application, session: aiohttp.ClientSession) -> list[asyncio.Task[None]]:
+    """Follow the Remote's activities, when it is set up; the activity topic stays empty otherwise."""
+    settings, hub_status, bus = app[SETTINGS], app[STATUS], app[BUS]
+    if not settings.remote_enabled:
+        bus.set_snapshot("activity", lambda: {"current": [], "activities": [], "remote": dict(hub_status.remote)})
+        return []
+
+    def on_change() -> None:
+        hub_status.set_remote(**remote.status)
+        bus.publish("activity", remote.state())
+
+    remote = Remote(settings.remote_host, settings.remote_pin, settings.data_dir, session, on_change)
+    bus.set_snapshot("activity", remote.state)
+    return [asyncio.create_task(remote.run())]
 
 
 @web.middleware
@@ -118,7 +154,7 @@ async def live_connection(request: web.Request) -> web.WebSocketResponse:
 async def status(request: web.Request) -> web.Response:
     """Report the hub's version and whether Jellyfin answers and accepts the sign-in."""
     client = request.app[CLIENT]
-    live_state = request.app[LIVE].hub_state()["jellyfin"]
+    live_state = request.app[STATUS].jellyfin
     jellyfin: dict[str, Any] = {
         "url": request.app[SETTINGS].jellyfin_url,
         "reachable": False,
@@ -133,7 +169,14 @@ async def status(request: web.Request) -> web.Response:
         jellyfin["signed_in"] = True
     except JellyfinError as err:
         jellyfin["error"] = str(err)
-    return web.json_response({"hub": {"version": __version__}, "jellyfin": jellyfin})
+    return web.json_response(
+        {
+            "hub": {"version": __version__},
+            "jellyfin": jellyfin,
+            "home_assistant": request.app[STATUS].home_assistant,
+            "remote": request.app[STATUS].remote,
+        }
+    )
 
 
 async def index(_: web.Request) -> web.FileResponse:
