@@ -260,3 +260,4 @@ dialog::backdrop { background: rgb(0 0 0 / 0.7); }
 .run li.skip { color: var(--muted); }
 .run li .note { color: var(--muted); margin-left: 0.5rem; }
 .run li.bad .note { color: var(--bad); }
+.activity-card .missing { color: var(--bad); }

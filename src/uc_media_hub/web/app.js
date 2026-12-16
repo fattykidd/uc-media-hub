@@ -191,7 +191,11 @@ function activityCard(activity) {
   };
   return el("div", { className: "activity-card" },
     el("div", { className: "name", textContent: activity.name }),
-    el("div", { className: "sub", textContent: `Remote: ${activity.remote_activity} · ${activity.mode.replace("_", " ")}` }),
+    el("div", { className: "sub" },
+      `Remote: ${activity.remote_activity}`,
+      activity.on_remote === false ? el("span", { className: "missing", textContent: " (not on the Remote)" }) : "",
+      ` · ${activity.mode.replace("_", " ")}`,
+    ),
     el("div", { className: "actions" }, action("start", "Start"), action("off", "Off")),
   );
 }

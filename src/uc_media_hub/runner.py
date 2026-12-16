@@ -92,15 +92,28 @@ class ActivityRunner:
         self._states = states
         self._runs: deque[dict[str, Any]] = deque(maxlen=KEPT_RUNS)
         self._pending_off: dict[str, asyncio.TimerHandle] = {}
+        self._remote_names: list[str] | None = None
         bus.set_snapshot("automation", self.state)
 
     def state(self) -> dict[str, Any]:
         """Return the automation topic's state: the activities, any file problems, and the latest runs."""
+        activities = self._file.config.summary()
+        if self._remote_names is not None:
+            on_remote = {name.strip().casefold() for name in self._remote_names}
+            for activity in activities:
+                activity["on_remote"] = activity["remote_activity"].casefold() in on_remote
         return {
-            "activities": self._file.config.summary(),
+            "activities": activities,
             "problems": list(self._file.problems),
             "runs": list(self._runs),
         }
+
+    def set_remote_activities(self, names: list[str] | None) -> None:
+        """Note the Remote's activity names, so the page can show whether each activity's remote_activity exists."""
+        names = sorted(names) if names is not None else None
+        if names != self._remote_names:
+            self._remote_names = names
+            self._bus.publish("automation", {"file": True} | self.state())
 
     async def watch_file(self) -> None:
         """Check the activity file every few seconds, and report when it changed."""
@@ -144,7 +157,14 @@ class ActivityRunner:
         and the new activity's start handles the change instead.
         """
         activity = self._file.config.by_remote_activity(name)
-        if activity is None or activity.mode == "off":
+        if state not in ("ON", "OFF"):
+            return
+        if activity is None:
+            if self._file.config.activities:
+                _LOG.info("No activity in the activity file has remote_activity %r; nothing to do", name)
+            return
+        if activity.mode == "off":
+            _LOG.info("%s is set to mode off; not following the Remote", activity.name)
             return
         if state == "ON":
             for handle in self._pending_off.values():

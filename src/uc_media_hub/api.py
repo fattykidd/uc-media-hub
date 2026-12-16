@@ -123,6 +123,8 @@ def _follow_remote(app: web.Application, session: aiohttp.ClientSession) -> list
     def on_change() -> None:
         hub_status.set_remote(**remote.status)
         bus.publish("activity", remote.state())
+        if remote.activities:
+            app[RUNNER].set_remote_activities([activity["name"] for activity in remote.activities.values()])
 
     remote = Remote(
         settings.remote_host,

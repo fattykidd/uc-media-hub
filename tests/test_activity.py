@@ -37,6 +37,7 @@ class FakeRemote:
             {"entity_id": "uc.main.games", "name": {"en": "Play games"}, "attributes": {"state": "ON"}},
         ]
         self.sockets: list[web.WebSocketResponse] = []
+        self.received: list[dict[str, Any]] = []
         self.connected = asyncio.Event()
 
     def app(self) -> web.Application:
@@ -85,9 +86,27 @@ class FakeRemote:
         await socket.prepare(request)
         self.sockets.append(socket)
         self.connected.set()
-        async for _ in socket:
-            pass
+        async for message in socket:
+            self.received.append(json.loads(message.data))
         return socket
+
+    async def change_whole(self, entity_id: str, state: str) -> None:
+        """Change an activity's state and send its full definition, as the Remote does after a correction."""
+        activity = next(a for a in self.activities if a["entity_id"] == entity_id)
+        activity["attributes"] = {"state": state}
+        await self.sockets[-1].send_json(
+            {
+                "kind": "event",
+                "msg": "entity_change",
+                "cat": "ENTITY",
+                "msg_data": {
+                    "event_type": "CHANGE",
+                    "entity_type": "activity",
+                    "entity_id": entity_id,
+                    "new_state": activity,
+                },
+            }
+        )
 
     async def change(self, entity_id: str, state: str) -> None:
         await self.sockets[-1].send_json(

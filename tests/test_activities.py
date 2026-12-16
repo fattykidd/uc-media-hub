@@ -210,8 +210,57 @@ async def test_remote_activity_runs_against_home_assistant(
     await asyncio.wait_for(fake_remote.connected.wait(), 3)
     async with client.ws_connect("/api/v1/ws") as socket:
         await request(socket, 1, "subscribe", {"topics": ["automation"]})
-        await receive(socket, "event", "automation")
+        assert {"kind": "req", "id": 1, "msg": "subscribe_events", "msg_data": {"channels": ["entity_activity"]}} in (
+            fake_remote.received
+        )
+        data = (await receive(socket, "event", "automation"))["data"]
+        while "run" in data or not data["activities"] or "on_remote" not in data["activities"][0]:
+            data = (await receive(socket, "event", "automation"))["data"]
+        assert {a["id"]: a["on_remote"] for a in data["activities"]} == {
+            "coreelec": True,
+            "playstation": False,
+            "apple_tv": False,
+        }, "the page shows which Remote activities exist"
+
         await fake_remote.change("uc.main.movie", "ON")
-        run = (await receive(socket, "event", "automation"))["data"]["run"]
+        run = (await receive(socket, "event", "automation"))["data"]
+        while "run" not in run:
+            run = (await receive(socket, "event", "automation"))["data"]
+        run = run["run"]
         assert run["activity"] == "coreelec" and run["trigger"] == "Remote: Watch a movie"
         assert steps(run)["turn on projector"][0] == "would do", "planned from Home Assistant's states"
+
+
+async def test_full_activity_updates_also_trigger(
+    aiohttp_server: Any, aiohttp_client: Any, fake_jellyfin: Any, fake_ha: Any, tmp_path: Path
+) -> None:
+    """The Remote sometimes sends an activity whole rather than just its new state."""
+    # pylint: disable=import-outside-toplevel,too-many-locals
+    from tests.conftest import hub_settings
+    from tests.test_activity import FakeRemote
+    from uc_media_hub.api import create_app
+
+    text = EXAMPLE.read_text().replace("remote_activity: Play Playstation", "remote_activity: Play games")
+    (tmp_path / "activities.yaml").write_text(text)
+    fake_ha.states = [{"entity_id": entity} | state for entity, state in theater("on", "on", "CoreElec").items()]
+    fake_remote = FakeRemote()
+    jellyfin = await aiohttp_server(fake_jellyfin.app())
+    home_assistant = await aiohttp_server(fake_ha.app())
+    remote = await aiohttp_server(fake_remote.app())
+    settings = hub_settings(
+        jellyfin, tmp_path, home_assistant, remote_host=f"{remote.host}:{remote.port}", remote_pin="1234"
+    )
+    client = await aiohttp_client(create_app(settings))
+    await asyncio.wait_for(fake_ha.subscribed.wait(), 3)
+    await asyncio.wait_for(fake_remote.connected.wait(), 3)
+    async with client.ws_connect("/api/v1/ws") as socket:
+        await request(socket, 1, "subscribe", {"topics": ["automation", "activity"]})
+        data = (await receive(socket, "event", "activity"))["data"]
+        while not data["remote"]["connected"]:
+            data = (await receive(socket, "event", "activity"))["data"]
+        await fake_remote.change_whole("uc.main.games", "OFF")
+        await fake_remote.change_whole("uc.main.games", "ON")
+        data = (await receive(socket, "event", "automation"))["data"]
+        while "run" not in data:
+            data = (await receive(socket, "event", "automation"))["data"]
+        assert (data["run"]["activity"], data["run"]["action"]) == ("playstation", "start")

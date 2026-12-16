@@ -105,6 +105,10 @@ class Remote:
                 raise RemoteError("The Remote refused the hub's API key; making a new one") from err
             raise
         async with socket:
+            # New connections get every event by default; asking for activities makes sure of it.
+            await socket.send_json(
+                {"kind": "req", "id": 1, "msg": "subscribe_events", "msg_data": {"channels": ["entity_activity"]}}
+            )
             await self._load_activities()
             self._set_status(connected=True, error=None)
             _LOG.info("Following %d activities on the Remote", len(self.activities))
@@ -131,14 +135,27 @@ class Remote:
             state = (new_state.get("attributes") or {}).get("state")
             known = self.activities.get(entity_id)
             if known is None or "name" in new_state:
-                await self._load_activities()  # new or renamed: read it whole
+                # New, renamed or corrected: read them all, then report any state that changed.
+                before = {key: activity["state"] for key, activity in self.activities.items()}
+                await self._load_activities()
+                if state and entity_id in self.activities:
+                    # The event's own state: a reload can already be a later one.
+                    self.activities[entity_id]["state"] = state
+                for key, activity in self.activities.items():
+                    if key in before and activity["state"] != before[key]:
+                        self._activity_changed(activity["name"], activity["state"])
             elif state and state != known["state"]:
                 known["state"] = state
-                if self._on_activity:
-                    self._on_activity(known["name"], state)
+                self._activity_changed(known["name"], state)
             else:
                 return
         self._on_change()
+
+    def _activity_changed(self, name: str, state: str) -> None:
+        """Report an activity's new state."""
+        _LOG.log(logging.INFO if state in ("ON", "OFF") else logging.DEBUG, "Remote activity %r is %s", name, state)
+        if self._on_activity:
+            self._on_activity(name, state)
 
     async def _load_activities(self) -> None:
         """Read every activity and its state."""
