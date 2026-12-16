@@ -137,7 +137,7 @@ Every message on `/api/v1/ws` is one JSON object with a `kind`: the client sends
 ```json
 → {"kind": "req", "id": 1, "msg": "subscribe", "data": {"topics": ["hub", "library"]}}
 ← {"kind": "resp", "id": 1, "ok": true, "data": {"topics": ["hub", "library"]}}
-← {"kind": "event", "topic": "hub", "seq": 2, "data": {"snapshot": true, "version": "0.4.1", "jellyfin": {"reachable": true, "signed_in": true, "live": true, "error": null}}}
+← {"kind": "event", "topic": "hub", "seq": 2, "data": {"snapshot": true, "version": "0.4.2", "jellyfin": {"reachable": true, "signed_in": true, "live": true, "error": null}}}
 ← {"kind": "event", "topic": "library", "seq": 3, "data": {"snapshot": true}}
 ← {"kind": "event", "topic": "library", "seq": 4, "data": {"changes": [{"reason": "played", "items": ["…"]}]}}
 ```

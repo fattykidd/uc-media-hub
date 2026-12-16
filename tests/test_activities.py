@@ -264,3 +264,36 @@ async def test_full_activity_updates_also_trigger(
         while "run" not in data:
             data = (await receive(socket, "event", "automation"))["data"]
         assert (data["run"]["activity"], data["run"]["action"]) == ("playstation", "start")
+
+
+async def test_a_run_reports_on_once(
+    aiohttp_server: Any, aiohttp_client: Any, fake_jellyfin: Any, fake_ha: Any, tmp_path: Path
+) -> None:
+    """The Remote sends ON, RUNNING for each step, then ON again: that's one start."""
+    # pylint: disable=import-outside-toplevel,too-many-locals
+    from tests.conftest import hub_settings
+    from tests.test_activity import FakeRemote
+    from uc_media_hub.api import create_app
+
+    text = EXAMPLE.read_text().replace("remote_activity: Watch CoreElec", "remote_activity: Watch a movie")
+    (tmp_path / "activities.yaml").write_text(text)
+    fake_ha.states = [{"entity_id": entity} | state for entity, state in theater().items()]
+    fake_remote = FakeRemote()
+    jellyfin = await aiohttp_server(fake_jellyfin.app())
+    home_assistant = await aiohttp_server(fake_ha.app())
+    remote = await aiohttp_server(fake_remote.app())
+    settings = hub_settings(
+        jellyfin, tmp_path, home_assistant, remote_host=f"{remote.host}:{remote.port}", remote_pin="1234"
+    )
+    client = await aiohttp_client(create_app(settings))
+    async with client.ws_connect("/api/v1/ws") as socket:
+        await request(socket, 1, "subscribe", {"topics": ["automation", "activity"]})
+        data = (await receive(socket, "event", "activity"))["data"]
+        while not data["remote"]["connected"]:
+            data = (await receive(socket, "event", "activity"))["data"]
+        for state in ("ON", "RUNNING", "RUNNING", "ON"):
+            await fake_remote.change("uc.main.movie", state)
+        await fake_remote.change_whole("uc.main.movie", "ON")
+        await asyncio.sleep(0.3)
+    runs = (await (await client.get("/api/v1/activities")).json())["runs"]
+    assert [(r["activity"], r["action"]) for r in runs] == [("coreelec", "start")]

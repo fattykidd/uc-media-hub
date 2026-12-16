@@ -66,6 +66,8 @@ class Remote:
         self._on_activity = on_activity
         self._api_key = self._load_key()
         self.activities: dict[str, dict[str, Any]] = {}
+        self._reported: dict[str, str] = {}
+        """Each activity's last ON or OFF: a run reports ON, RUNNING per step, then ON again."""
         self.status: dict[str, Any] = {"configured": True, "connected": False, "error": None}
 
     def state(self) -> dict[str, Any]:
@@ -110,6 +112,12 @@ class Remote:
                 {"kind": "req", "id": 1, "msg": "subscribe_events", "msg_data": {"channels": ["entity_activity"]}}
             )
             await self._load_activities()
+            # Whatever is on now started while the hub wasn't watching: note it, don't report it.
+            self._reported = {
+                key: "OFF" if activity["state"] == "OFF" else "ON"
+                for key, activity in self.activities.items()
+                if activity["state"] in ("ON", "OFF", "RUNNING")
+            }
             self._set_status(connected=True, error=None)
             _LOG.info("Following %d activities on the Remote", len(self.activities))
             async for message in socket:
@@ -143,17 +151,21 @@ class Remote:
                     self.activities[entity_id]["state"] = state
                 for key, activity in self.activities.items():
                     if key in before and activity["state"] != before[key]:
-                        self._activity_changed(activity["name"], activity["state"])
+                        self._activity_changed(key, activity["name"], activity["state"])
             elif state and state != known["state"]:
                 known["state"] = state
-                self._activity_changed(known["name"], state)
+                self._activity_changed(entity_id, known["name"], state)
             else:
                 return
         self._on_change()
 
-    def _activity_changed(self, name: str, state: str) -> None:
-        """Report an activity's new state."""
-        _LOG.log(logging.INFO if state in ("ON", "OFF") else logging.DEBUG, "Remote activity %r is %s", name, state)
+    def _activity_changed(self, entity_id: str, name: str, state: str) -> None:
+        """Report an activity turning on or off, once; steps in between (RUNNING) are only logged."""
+        if state not in ("ON", "OFF") or self._reported.get(entity_id) == state:
+            _LOG.debug("Remote activity %r is %s", name, state)
+            return
+        self._reported[entity_id] = state
+        _LOG.info("Remote activity %r is %s", name, state)
         if self._on_activity:
             self._on_activity(name, state)
 
