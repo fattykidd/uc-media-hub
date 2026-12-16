@@ -165,8 +165,18 @@ async def test_remote_switch_is_not_a_shutdown(data_dir: Path, monkeypatch: pyte
     await asyncio.sleep(0.2)
     assert (runner.state()["runs"][0]["activity"], runner.state()["runs"][0]["action"]) == ("playstation", "off")
 
+    # The Remote can also report the new activity's start before the old one's turn-off.
+    runner.remote_activity_changed("Watch Apple TV", "ON")
+    runner.remote_activity_changed("Play Playstation", "ON")
+    runner.remote_activity_changed("Watch Apple TV", "OFF")
+    await asyncio.sleep(0.2)
+    assert [(r["activity"], r["action"]) for r in runner.state()["runs"][:2]] == [
+        ("playstation", "start"),
+        ("apple_tv", "start"),
+    ], "no full turn-off when the start came first"
+
     runner.remote_activity_changed("Some other activity", "ON")
-    assert len(runner.state()["runs"]) == 2, "activities not in the file are ignored"
+    assert len(runner.state()["runs"]) == 4, "activities not in the file are ignored"
 
 
 async def test_run_activity_over_the_live_connection(hub: Any) -> None:

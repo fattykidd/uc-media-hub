@@ -93,6 +93,8 @@ class ActivityRunner:
         self._runs: deque[dict[str, Any]] = deque(maxlen=KEPT_RUNS)
         self._pending_off: dict[str, asyncio.TimerHandle] = {}
         self._remote_names: list[str] | None = None
+        self._last_start: tuple[str, float] | None = None
+        """The activity the Remote last started, and when (loop time)."""
         bus.set_snapshot("automation", self.state)
 
     def state(self) -> dict[str, Any]:
@@ -153,8 +155,10 @@ class ActivityRunner:
         """
         Act on a Remote activity turning on or off.
 
-        A turn-off waits briefly: if another activity starts meanwhile, it's a switch,
-        and the new activity's start handles the change instead.
+        A turn-off next to another activity's start is a switch, whichever the Remote
+        reports first: the new activity's start handles the change instead. So a
+        turn-off waits briefly in case a start follows, and one that comes just after
+        a start is a switch at once.
         """
         activity = self._file.config.by_remote_activity(name)
         if state not in ("ON", "OFF"):
@@ -166,13 +170,18 @@ class ActivityRunner:
         if activity.mode == "off":
             _LOG.info("%s is set to mode off; not following the Remote", activity.name)
             return
+        loop = asyncio.get_running_loop()
         if state == "ON":
             for handle in self._pending_off.values():
                 handle.cancel()
             self._pending_off.clear()
+            self._last_start = (activity.id, loop.time())
             self.run(activity.id, "start", f"Remote: {name}")
         elif state == "OFF":
-            loop = asyncio.get_running_loop()
+            started = self._last_start
+            if started and started[0] != activity.id and loop.time() - started[1] < SWITCH_GRACE_SECONDS:
+                _LOG.info("%s turned off as another activity started: a switch, not a shutdown", activity.name)
+                return
             self._pending_off[activity.id] = loop.call_later(
                 SWITCH_GRACE_SECONDS, self._off_after_grace, activity.id, name
             )

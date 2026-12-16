@@ -77,7 +77,7 @@ To set them up:
 2. Open the hub's page. **Activities** lists them, with any mistakes in the file in red, each naming where it is (for example `activities.apple_tv.mode must be dry_run, live, off`). The hub reads the file again within 5 seconds of a change, and keeps using the last good version while there's a mistake.
 3. Click **Start** or **Off** to see what the hub would do. Each step says **would do**, **skipped** (and why) or **problem**, such as an entity Home Assistant doesn't know or an input the Hyperion doesn't have.
 
-Activities also follow the Remote: give each one the `remote_activity` name it has on the Remote, and when you start that activity on the Remote, the hub plans the same run. The name is matched regardless of case; a card that says **(not on the Remote)** has a name the Remote doesn't have. The hub's log notes every activity the Remote turns on or off, and says so when no activity in the file follows it. Turning one activity off and another on within 4 seconds counts as a switch, not a shutdown.
+Activities also follow the Remote: give each one the `remote_activity` name it has on the Remote, and when you start that activity on the Remote, the hub plans the same run. The name is matched regardless of case; a card that says **(not on the Remote)** has a name the Remote doesn't have. The hub's log notes every activity the Remote turns on or off, and says so when no activity in the file follows it. Turning one activity off and another on within 4 seconds, in either order, counts as a switch, not a shutdown.
 
 Each activity has a `mode`: `dry_run` (the default), `live` or `off`. In this version every run is a dry run, `live` included: the hub notes that live runs come in the next version. `off` leaves the activity out of the Remote's triggers. The hub reads device states from Home Assistant, so it needs `HA_URL` and `HA_TOKEN`; to follow the Remote it also needs `REMOTE_HOST` and `REMOTE_PIN`.
 
@@ -137,7 +137,7 @@ Every message on `/api/v1/ws` is one JSON object with a `kind`: the client sends
 ```json
 → {"kind": "req", "id": 1, "msg": "subscribe", "data": {"topics": ["hub", "library"]}}
 ← {"kind": "resp", "id": 1, "ok": true, "data": {"topics": ["hub", "library"]}}
-← {"kind": "event", "topic": "hub", "seq": 2, "data": {"snapshot": true, "version": "0.4.2", "jellyfin": {"reachable": true, "signed_in": true, "live": true, "error": null}}}
+← {"kind": "event", "topic": "hub", "seq": 2, "data": {"snapshot": true, "version": "0.4.3", "jellyfin": {"reachable": true, "signed_in": true, "live": true, "error": null}}}
 ← {"kind": "event", "topic": "library", "seq": 3, "data": {"snapshot": true}}
 ← {"kind": "event", "topic": "library", "seq": 4, "data": {"changes": [{"reason": "played", "items": ["…"]}]}}
 ```
